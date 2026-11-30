@@ -1,246 +1,198 @@
 # hf-aws
 
-`hf-aws` is a Hugging Face CLI extension for planning and deploying Hub
-models on Amazon SageMaker AI real-time endpoints in your AWS account. You can
-also run it directly as the `hf-aws` command.
+Plan, deploy, and invoke Hugging Face Hub models on Amazon SageMaker AI real-time endpoints from the `hf` CLI.
 
-## Installation
+## Quickstart
 
-From the public repository:
+Install the extension with the Hugging Face CLI. Python 3.10+ is required.
 
 ```bash
 hf extensions install ehcalabres/hf-aws
 hf aws --help
 ```
 
-From a local checkout, run `uv run hf-aws --help` or install it with
-`uv tool install .` and run `hf-aws`. The package requires Python 3.10 or newer.
-Memory estimates need [uv](https://docs.astral.sh/uv/getting-started/installation/)
-to run the pinned hf-mem worker. Commands with an explicit deployment SKU
-can run without the worker.
+Use AWS credentials from your shell or pass `--profile NAME`. Replace `SageMakerExecutionRole` with your SageMaker execution role name.
 
-## Authentication
+```bash
+export AWS_DEFAULT_REGION=us-east-1
+MODEL_ID=openai-community/gpt2
+ENDPOINT=gpt2-demo
+ROLE_NAME=SageMakerExecutionRole
+INSTANCE_TYPE=ml.g6.2xlarge
 
-The CLI uses the standard Boto3 credential chain, including AWS CLI profiles,
-SSO, and environment credentials. Pass `--profile NAME` and `--region REGION`
-as needed. Region defaults to the Boto3 session region, then `us-east-1`.
+hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
+  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --dry-run
+```
 
-For deployment, pass `--role ARN`, `--role-name NAME`, or set
-`SAGEMAKER_ROLE_ARN`. The SDK can also discover a role, with
-`sagemaker_execution_role` as a fallback. The AWS caller needs permission to
-read the role with `iam:GetRole` and pass it with `iam:PassRole`. The role needs
-trust for `sagemaker.amazonaws.com` and permissions for the image and model
-artifacts. See [SageMaker execution roles](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html).
+Deploy when the plan looks right. The command waits for the endpoint to reach `InService`.
 
-For gated or private models, accept the model's access terms on the Hub and
-run `hf auth login`, set `HF_TOKEN`, or pass `--token` for the current command.
-The token is passed to the serving container when needed. Limit access to
-SageMaker model details and use a token scoped to read the required models.
+```bash
+hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
+  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME"
+hf aws deployments invoke "$ENDPOINT" --input "Hello world"
+```
 
-## Plan a deployment
+Delete the endpoint when you're done to stop serving compute charges.
+
+```bash
+hf aws deployments delete "$ENDPOINT" --wait
+```
+
+<details>
+<summary>Local install, AWS credentials, and model access</summary>
+
+```bash
+# Run from a checkout or install the standalone CLI
+uv run hf-aws --help
+uv tool install .
+hf-aws --help
+
+# Sign in for private recipes or private and gated models
+hf auth login
+```
+
+- Boto3 reads shared profiles, SSO, and environment credentials. `--region` overrides the session region, which falls back to `us-east-1`.
+- Set the execution role with `--role ARN`, `--role-name NAME`, or `SAGEMAKER_ROLE_ARN`, or let the SDK discover it. The caller needs `iam:GetRole` and `iam:PassRole`. The role must trust SageMaker and have access to the container image and model artifacts. [SageMaker execution roles](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html)
+- Accept model access terms on the Hub for gated models. Use a read-scoped token via `hf auth login`, `HF_TOKEN`, or `--token`. The serving container receives the token when needed.
+
+</details>
+
+## Find a model and size its endpoint
 
 ```bash
 hf aws models list --search gpt2
 hf aws models openai-community/gpt2
+hf aws instances
 hf aws instances ml.g6.2xlarge --instances 2 --hours 24
 hf aws estimate openai-community/gpt2 --max-model-len 1024 --instances 2 --hours 24
-hf aws quota --region us-east-1 --instance-type ml.g6.2xlarge
+hf aws quota --instance-type ml.g6.2xlarge
 ```
 
-`instances` inspects the bundled GPU catalog, including accelerator topology,
-startup timeout, and compute cost. `estimate` runs hf-mem across distinct GPU
-layouts and ranks compatible instances by catalog price. It accepts Hub IDs,
-URLs, local model paths, and weight selectors supported by hf-mem. Deployment
-takes a Hub model ID and resolves a SageMaker ModelPackage specification.
+<details>
+<summary>Memory estimates, pricing, and quotas</summary>
 
-The catalog contains snapshot prices in USD per instance-hour. Prices already
-cover every GPU on an instance. The projected compute cost is the price per
-instance-hour multiplied by instance count and hours. Check current
-[Amazon SageMaker AI pricing](https://aws.amazon.com/sagemaker/ai/pricing/)
-for your region. GPU fit, the AWS service quota, and available regional
-capacity are separate checks. The quota command shows applied limits returned
-by AWS Service Quotas, where available.
+- [Install uv](https://docs.astral.sh/uv/getting-started/installation/) to run the pinned hf-mem worker. `estimate` accepts a Hub ID, URL, or local model path, with optional `--revision`, `--file`, and `--format` weight selectors. Deployments that specify an instance type skip memory estimation.
+- `instances` shows GPU topology, startup timeout, and catalog prices in USD per instance-hour. Projected compute cost is the hourly instance price × instances × hours. [Current SageMaker pricing](https://aws.amazon.com/sagemaker/ai/pricing/)
+- `estimate` ranks compatible GPU layouts by catalog price. `quota` shows applied endpoint service limits where available. Regional capacity at deployment time is a separate check.
+
+</details>
+
+## Browse optimized recipes
+
+Sign in with read access to the [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes).
 
 ```bash
-hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
-  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole --dry-run
+hf auth login
+RECIPE_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731
 
-hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
-  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole --print-code > deploy.py
+hf aws recipes list
+hf aws recipes list --model-id "$RECIPE_MODEL"
+hf aws deploy "$RECIPE_MODEL" --list-recipes
 ```
 
-Both previews resolve the same ModelPackage specification as deployment. They
-make no AWS service calls. When a recipe is unavailable, the CLI builds a default
-specification and uses the cheapest priced catalog fit if you omit the instance
-type. Text generation uses vLLM and defaults tensor parallelism to the selected
-instance's GPU count. The CLI resolves the default image from the SageMaker SDK
-catalog. For offline default previews with explicit hardware, provide the task
-as `--env HF_TASK=text-generation`.
-
-### Optimized recipes
-
-The CLI looks for recipes in the private
-[hf-rev/sagemaker-recipes](https://huggingface.co/datasets/hf-rev/sagemaker-recipes)
-dataset. Sign in with `hf auth login` using an account with read access.
+Choose a recipe ID from the list to preview its role, hardware, container images, environment, and available benchmarks.
 
 ```bash
-hf aws deploy --list-recipes
-hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --list-recipes
-hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --recipe p5-48xlarge-vllm-tp8-a1018c8c10 --inspect
+RECIPE=your-recipe-id
+hf aws deploy "$RECIPE_MODEL" --recipe "$RECIPE" --inspect
 ```
 
-`deploy MODEL_ID` automatically uses the primary optimized recipe when one is
-available. `--list-recipes` lists all models with recipes when used on its own.
-With a model ID, it compares the available recipes. `--recipe NAME` selects a
-specific recipe for deployment or preview.
-`--inspect` shows the configured IAM role, instance type, image URI, and
-environment for each container after applying overrides. Credential values are
-redacted, and automatic IAM role discovery runs during deployment. Use `--json`
-for machine-readable list or inspection output. The `recipes list` and
-`recipes inspect` commands are also available.
-
-To use another catalog, set `HF_AWS_RECIPE_SOURCE` or pass `--recipe-source`
-with a URI such as `hf://datasets/ORG/DATASET`. The URI can include a directory
-prefix that contains `recipes.jsonl`.
-
-The CLI uses `recipes.jsonl` for browsing, inspection, and deployment. Each
-row supplies a recipe ID, image, environment, supported instance types, and
-optional deployment settings and benchmark metadata. Recipe IDs must be unique
-within a model. `--list-recipes` shows the IDs in catalog order and marks the
-first recipe flagged `primary` as the default. If none are flagged, the first
-recipe is the default. Use the displayed ID with `--recipe`.
-
-Dry runs and Python exports build their ModelPackage configuration from the
-selected row. `--inspect` shows benchmark metrics when available. JSON previews
-also include the CloudFormation template URL.
-
-Deployment planning generates a default ModelPackage when the model has no
-recipe or the default dataset is unavailable to the caller. An inaccessible
-explicit source or an invalid recipe produces an error.
-
-For cross-region ECR recipe images, the CLI looks up the image in the
-[SageMaker DLC image dataset](https://huggingface.co/datasets/hf-rev/sagemaker-dlcs-uris).
-It matches the repository and any tag or digest in the recipe URI, then
-replaces the ECR host with the one listed for the AWS session's region or the
-region supplied with `--region`. A digest pin requires a matching digest in
-both regions. If the dataset has no match, supply an image URI for the
-deployment region or deploy in the image's source region. Custom ECR images
-and S3 artifacts referenced by the recipe need to be in the deployment region.
-
-The selected recipe uses its preferred instance, or the first supported instance
-if no preference is recorded. With `--instance-type`, the CLI uses the default
-recipe if compatible or chooses the sole alternative that lists that type. When
-multiple alternatives match, select one with `--recipe`. `--instance-type` is
-required for a selected recipe that omits the list. `--tensor-parallel-size`
-overrides recipe tensor parallelism for vLLM. Pass repeatable `--env KEY=VALUE`
-or `--env-file PATH` to override the container's environment. Inline
-values override files. Use `--token` for a private or gated model loaded by a
-recipe container.
-
-The generated Python script embeds the selected inference specification and
-uses the AWS SDK independently of this extension. The CLI and script use that
-specification to create a SageMaker model, endpoint configuration, and endpoint.
-Hugging Face tokens and credential-like environment values are omitted from
-previews. Supply them through your environment when running the script. Review
-ordinary environment values before sharing a plan or script.
-
-## Deploy and manage an endpoint
+<details>
+<summary>Recipe selection, overrides, and custom catalogs</summary>
 
 ```bash
-hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
-  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole
-hf aws deployments list --region us-east-1
-hf aws deployments status gpt2-demo --region us-east-1
-hf aws deployments describe gpt2-demo --region us-east-1
-hf aws deployments invoke gpt2-demo --input "Hello world" --region us-east-1
-hf aws deployments logs gpt2-demo --tail 20 --region us-east-1
-hf aws deployments delete gpt2-demo --yes --wait --region us-east-1
+hf aws recipes list --recipe-source hf://datasets/ORG/DATASET
+hf aws deploy "$RECIPE_MODEL" --recipe "$RECIPE" --inspect \
+  --env-file serving.env --env SM_VLLM_MAX_MODEL_LEN=4096
 ```
 
-Deployment waits for `InService` by default. Use `--no-wait` to submit and
-`deployments wait ENDPOINT` to wait separately. For custom inference payloads,
-use `deployments invoke ENDPOINT --payload @request.json`. Use
-`deployments describe` to inspect the endpoint configuration and model names.
-Change a production variant's desired instance count with
-`deployments scale ENDPOINT --instances COUNT`. For a multi-variant endpoint,
-also pass `--variant NAME`.
-AWS deletes the endpoint's serving compute when deletion completes. AWS model
-records, endpoint configurations, logs, and S3 artifacts have independent
-lifecycles and can be managed separately.
+- Deployment uses the first recipe marked primary or the first listed recipe. With `--instance-type`, it uses the default if compatible or the sole matching alternative. Choose with `--recipe` when several match. Specify an instance type when the recipe supplies none.
+- Override vLLM parallelism with `--tensor-parallel-size`. Repeat `--env KEY=VALUE` as needed. Inline values override env files.
+- Use `--recipe-source` or `HF_AWS_RECIPE_SOURCE` to point to a Hub dataset or directory containing `recipes.jsonl`. Each row identifies a model and recipe and supplies its image, environment, supported instances, and optional benchmark metadata.
+- If a model has no recipe or the default catalog is inaccessible, deployment generates a default ModelPackage. Text generation uses vLLM with one tensor-parallel shard per GPU. Omit `--instance-type` to select the cheapest catalog fit. Invalid recipes or inaccessible explicit catalogs produce errors.
+- Deploy custom ECR images and S3 artifacts in their own region. Cross-region recipe images use a matching URI from the [SageMaker DLC catalog](https://huggingface.co/datasets/hf-rev/sagemaker-dlcs-uris). If no match exists for the tag or pinned digest, supply a regional image in the recipe or use the source region.
 
-The terminal view highlights endpoint status, compares GPU memory and prices,
-and summarizes the cheapest compatible instance. Pass `--json` or `-o json`
-at any command level for machine-readable results. Errors go to stderr in
-the selected format. Dry runs always emit JSON and code export emits Python.
+</details>
+
+<details>
+<summary>Preview and export a deployment</summary>
+
+```bash
+hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
+  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --dry-run
+hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
+  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --print-code > deploy.py
+```
+
+Both use the same ModelPackage as deployment and make no AWS service calls. For an offline preview of generated settings, pass an instance type and `--env HF_TASK=text-generation`.
+
+The JSON plan includes the CloudFormation template URL when available. The Python export uses the AWS SDK directly to create the model, endpoint configuration, and endpoint. Previews redact credential-like values. Supply credentials through your environment when running the script.
+
+</details>
+
+## Manage endpoints
+
+```bash
+hf aws deployments list
+hf aws deployments status "$ENDPOINT"
+hf aws deployments describe "$ENDPOINT"
+hf aws deployments logs "$ENDPOINT" --tail 20
+```
+
+<details>
+<summary>Wait, send a custom payload, or scale</summary>
+
+```bash
+hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
+  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --no-wait
+hf aws deployments wait "$ENDPOINT"
+hf aws deployments invoke "$ENDPOINT" --payload @request.json
+hf aws deployments scale "$ENDPOINT" --instances 2
+```
+
+Pass `--variant NAME` to scale an endpoint with several production variants. Use `--yes` for noninteractive deletion and `deployments wait --deleted "$ENDPOINT"` to track a deletion separately. Model records, endpoint configurations, logs, and S3 artifacts have their own lifecycles.
+
+Use `--json` or `-o json` for automation. Errors go to stderr. Command help lists the available flags.
+
+</details>
 
 ## Coding agents
 
-Run [Pi 1.x](https://docs.pi.dev/latest/quickstart) or [OpenCode 2.x](https://opencode.ai/download)
-from your project directory. The executable must be on `PATH`. Use an
-`InService` real-time endpoint with a single production variant and container
-that supports streaming OpenAI Chat Completions. For file and shell tools,
-choose a model with tool calling enabled in the container.
+Use an existing endpoint that serves a coding model with streaming OpenAI Chat Completions.
 
 ```bash
-hf aws pi my-coder --region us-west-2 --profile work
-hf aws opencode my-coder --region us-west-2 -- run "Explain this repository"
-hf aws pi my-coder --region us-west-2 -- --continue -p "Summarize the last change"
-```
-
-The launchers resolve the served model ID from the SageMaker model settings.
-Use `--model` if the container serves a different ID. The context limit comes
-from `SM_VLLM_MAX_MODEL_LEN` when it is set to a token count, and defaults to
-8,192 tokens otherwise. Use `--context-window` and `--max-tokens` to match
-your deployment. Put Pi or OpenCode arguments after `--`.
-
-The CLI generates a short-lived bearer token from the selected AWS profile and
-passes it to the harness through its environment. The AWS identity needs
-`sagemaker:DescribeEndpoint`, `sagemaker:DescribeEndpointConfig`, and
-`sagemaker:DescribeModel` to discover the deployment and
-`sagemaker:CallWithBearerToken` and `sagemaker:InvokeEndpoint` to use it.
-Relaunch after the token or its underlying AWS credentials expire. See the
-[SageMaker OpenAI-compatible API guide](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-openai-compatible.html).
-
-Pi saves sessions in a separate profile for each AWS account, Region, and
-endpoint. OpenCode uses a standalone server for the launch and retains its
-usual session storage.
-
-## Agent skill
-
-Install the bundled [hf-aws skill](skills/hf-aws/SKILL.md) from your project
-directory so agents can discover the CLI's planning, deployment, and inference
-workflows.
-
-```bash
+CODING_ENDPOINT=my-coder
+hf aws pi "$CODING_ENDPOINT" -- -p "Explain this repository"
+hf aws opencode "$CODING_ENDPOINT" -- run "Explain this repository"
 hf aws skills install
 ```
 
-The command installs the skill to `.agents/skills/hf-aws/SKILL.md`. Pass
-`--global` to install it under your home directory, or `--force` to replace a
-locally modified copy. Use `hf-aws skills install` with the standalone CLI.
+<details>
+<summary>Agent prerequisites, permissions, and options</summary>
 
-## Telemetry
+- Install [Pi 1.x](https://docs.pi.dev/latest/quickstart) or [OpenCode 2.x](https://opencode.ai/download) on `PATH` and launch it from your project directory. Use an `InService` endpoint with one production variant, one container, and streaming OpenAI Chat Completions. Enable tool calling to use file and shell tools.
+- Use `--model` to override the served ID. The context window comes from `SM_VLLM_MAX_MODEL_LEN` and defaults to 8,192 tokens. Override it with `--context-window` and set the output limit with `--max-tokens`. Put harness arguments after `--`.
+- The AWS identity needs `sagemaker:DescribeEndpoint`, `sagemaker:DescribeEndpointConfig`, `sagemaker:DescribeModel`, `sagemaker:CallWithBearerToken`, and `sagemaker:InvokeEndpoint`. Relaunch to refresh expired credentials or bearer tokens. [SageMaker OpenAI-compatible API guide](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-openai-compatible.html)
+- Pi keeps sessions per AWS account, region, and endpoint. OpenCode launches a standalone server and uses its usual session storage.
+- The [bundled agent skill](skills/hf-aws/SKILL.md) installs to `.agents/skills/hf-aws/SKILL.md`. Use `--global` for a home-directory install or `--force` to replace a modified copy.
 
-The CLI sends best-effort, unauthenticated usage events through the
-[Hugging Face Hub SDK](https://huggingface.co/docs/huggingface_hub/v2.5.0/en/package_reference/utilities#huggingface_hub.utils.send_telemetry).
-Events include the command, its outcome, and the CLI version. Deployment
-events can also include the model task, serving runtime, and whether the
-endpoint was submitted, became ready, or failed during planning, application,
-or readiness checks. A model ID is included only when the deployment already
-looked it up on the public Hub and confirmed it is public and ungated. Other
-deployments are counted without a model ID.
+</details>
 
-Pi and OpenCode events distinguish launcher errors, unsuccessful process exits,
-and interruptions. Skill installation events record the command outcome. The
-SDK adds its standard runtime user agent. CLI events omit tokens, AWS account
-details, endpoint names, raw arguments, prompts, installation paths, logs, and
-error messages.
+<details>
+<summary>Telemetry and how to turn it off</summary>
 
-To turn off CLI telemetry, set `HF_AWS_DISABLE_TELEMETRY=1`. The CLI also
-respects `HF_HUB_DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, and `HF_HUB_OFFLINE=1`.
-Events are skipped when the SDK uses a custom Hub endpoint or user-agent origin.
+```bash
+export HF_AWS_DISABLE_TELEMETRY=1
+```
 
-## Development
+- The CLI sends best-effort, unauthenticated events with the command, outcome, CLI version, and standard SDK user agent. Deployment events can include the task, runtime, outcome or failure stage, and the model ID if a Hub lookup already confirmed it is public and ungated. [Hugging Face Hub telemetry](https://huggingface.co/docs/huggingface_hub/v2.5.0/en/package_reference/utilities#huggingface_hub.utils.send_telemetry)
+- Pi and OpenCode events distinguish launcher errors, unsuccessful process exits, and interruptions. Skill installation records the outcome. Events omit tokens, AWS account details, endpoint names, raw arguments, prompts, installation paths, logs, and error messages.
+- The CLI also respects `HF_HUB_DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, and `HF_HUB_OFFLINE=1`. It skips events for a custom Hub endpoint or user-agent origin.
+
+</details>
+
+<details>
+<summary>Development</summary>
 
 ```bash
 uv sync --locked
@@ -249,4 +201,6 @@ uv run ruff format --check
 uv run pytest
 ```
 
-The tests use stubs for AWS and Hub API calls.
+The tests stub AWS and Hub API calls.
+
+</details>
