@@ -224,7 +224,7 @@ def deployment_plan(
             instance_type = recipe_metadata.get("instance", {}).get("type") or supported[0]
         if supported and instance_type not in supported:
             raise AwsError(f"Recipe '{recipe_name}' supports these real-time instances: {', '.join(supported)}")
-        image = image_for_region(option.image, region, instance_type, source)
+        image = image_for_region(option.image, region, source, token=token)
         env = dict(option.environment)
         if "SM_VLLM_MODEL" in env:
             env.setdefault("SM_VLLM_HOST", "0.0.0.0")

@@ -20,16 +20,16 @@ from hf_aws.errors import AwsError
 INSTANCE_TYPE = re.compile(r"ml\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+")
 RECIPE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 DEFAULT_RECIPE_SOURCE = "hf://datasets/hf-rev/sagemaker-recipes"
-ECR_REGISTRY = re.compile(r"(?P<account>\d{12})\.dkr\.ecr(?:-fips)?\.(?P<region>[\w-]+)\.amazonaws\.com(?:\.cn)?/")
+IMAGE_CATALOG_REPO = "hf-rev/sagemaker-dlcs-uris"
+IMAGE_CATALOG_FILE = "data/images.jsonl"
+IMAGE_CATALOG_SOURCE = f"hf://datasets/{IMAGE_CATALOG_REPO}/{IMAGE_CATALOG_FILE}"
+ECR_REGISTRY = re.compile(
+    r"(?P<account>\d{12})\.dkr\.ecr(?:-fips)?\.(?P<region>[\w-]+)\."
+    r"(?:amazonaws\.com(?:\.cn)?|amazonaws\.eu|c2s\.ic\.gov|sc2s\.sgov\.gov|cloud\.adc-e\.uk|csp\.hci\.ic\.gov)/"
+)
 SECRET_NAME = re.compile(
     r"(?:^|_)TOKEN(?:_|$)|PASSWORD|SECRET|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.IGNORECASE
 )
-IMAGE_FRAMEWORKS = {
-    "huggingface-pytorch-inference": "huggingface",
-    "huggingface-tensorflow-inference": "huggingface",
-    "tei": "huggingface-tei",
-    "tei-cpu": "huggingface-tei-cpu",
-}
 INDEX_METADATA = (
     "recipe",
     "instance",
@@ -178,55 +178,62 @@ def select_recipe(options: dict[str, RecipeOption], name: str | None, instance_t
     raise AwsError(f"No recipe for {model_id} lists {instance_type}. {hint}")
 
 
-def image_for_region(image: str, region: str, instance_type: str, location: str) -> str:
+def image_for_region(image: str, region: str, location: str, *, token: str | None = None) -> str:
     registry = ECR_REGISTRY.match(image)
     if registry is None or registry["region"] == region:
         return image
 
-    from sagemaker.core import image_uris
-
-    source_region = registry["region"]
-    image_path, digest_separator, digest = image[registry.end() :].partition("@")
-    repository, _, tag = image_path.partition(":")
-    framework = IMAGE_FRAMEWORKS.get(repository, repository)
-    version = tag.partition("-")[0]
-    options = {"image_scope": "inference", "instance_type": instance_type}
-    if py_version := re.search(r"(?:^|-)(py\d+)(?:-|$)", tag):
-        options["py_version"] = py_version[1]
-    if framework == "huggingface":
-        base = "tensorflow" if "tensorflow" in repository else "pytorch"
-        options["base_framework_version"] = f"{base}{version}"
-        version = tag.partition("-transformers")[2].partition("-")[0]
-    elif framework in {"huggingface-tei", "huggingface-tei-cpu"}:
-        version = tag.partition("-tei")[2].partition("-")[0]
-
-    if (version or digest_separator) and framework in image_uris.list_frameworks():
-        try:
-            # The Hugging Face vLLM DLC publishes new tags to its regional registries before SDK catalog updates.
-            known_version = version or None
-            if framework == "huggingface-vllm" and version not in image_uris.list_versions(framework, "inference"):
-                known_version = None
-            original = image_uris.retrieve(framework, region=source_region, version=known_version, **options)
-            if known_version is None:
-                regional = image_uris.retrieve(framework, region=region, **options)
-                original_host, _, original_path = original.partition("/")
-                regional_host, _, regional_path = regional.partition("/")
-                if (
-                    original_host.split(".", 1)[0] == regional_host.split(".", 1)[0] == registry["account"]
-                    and original_path.partition(":")[0] == regional_path.partition(":")[0] == repository
-                ):
-                    return f"{regional_host}/{image_path}{digest_separator}{digest}"
-            # Confirm catalog ownership and the exact repository and tag before switching registries.
-            if original.split(".", 1)[0] == registry["account"] and original.partition("/")[2] == image_path:
-                regional = image_uris.retrieve(framework, region=region, version=version, **options)
-                if regional.partition("/")[2] == image_path:
-                    return f"{regional}{digest_separator}{digest}"
-        except ValueError:
-            pass
+    image_path = image[registry.end() :]
+    regional_registry = _catalog_registry_for_region(image_path, registry, region, token)
+    if regional_registry is not None:
+        return f"{regional_registry}/{image_path}"
     raise AwsError(
-        f"Recipe {location} uses an ECR image in {source_region} with no matching catalog image in {region}. "
-        f"Provide the image URI for {region} in the recipe or deploy with --region {source_region}"
+        f"Recipe {location} uses an ECR image in {registry['region']} with no matching catalog image in {region}. "
+        f"Provide the image URI for {region} in the recipe or deploy with --region {registry['region']}"
     )
+
+
+def _catalog_registry_for_region(
+    image_path: str, registry: re.Match[str], region: str, token: str | None
+) -> str | None:
+    try:
+        path = hf_hub_download(IMAGE_CATALOG_REPO, IMAGE_CATALOG_FILE, repo_type="dataset", token=token)
+    except (LocalEntryNotFoundError, OfflineModeIsEnabled) as error:
+        raise AwsError(f"Cannot load {IMAGE_CATALOG_SOURCE}. Check your Hub connection or cached copy") from error
+    except HfHubHTTPError as error:
+        if _source_unavailable(error):
+            raise AwsError(f"Cannot read {IMAGE_CATALOG_SOURCE}. Check access with hf auth login") from error
+        raise
+
+    recipe_path, _, digest = image_path.partition("@")
+    digest_only = bool(digest and ":" not in recipe_path)
+    source_region = registry["region"]
+    source_found = False
+    destinations = set()
+    with Path(path).open(encoding="utf-8") as catalog:
+        for number, line in enumerate(catalog, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if row["scope"] != "inference" or row["region"] not in {source_region, region}:
+                    continue
+                uri = row["image_uri"]
+                candidate = ECR_REGISTRY.match(uri)
+            except (KeyError, TypeError, ValueError) as error:
+                raise AwsError(f"Invalid image catalog record at {IMAGE_CATALOG_SOURCE}, line {number}") from error
+            if candidate is None or candidate["region"] != row["region"]:
+                continue
+            catalog_path, _, catalog_digest = uri[candidate.end() :].partition("@")
+            lookup_path = catalog_path.partition(":")[0] if digest_only else catalog_path
+            if lookup_path != recipe_path or (digest and digest != (catalog_digest or row.get("image_digest"))):
+                continue
+            if row["region"] == region:
+                destinations.add(uri.partition("/")[0])
+            elif candidate["account"] == registry["account"]:
+                source_found = True
+
+    return next(iter(destinations)) if source_found and len(destinations) == 1 else None
 
 
 def model_package(name: str, model_id: str, specification: dict) -> dict:
