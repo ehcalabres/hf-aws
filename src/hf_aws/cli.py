@@ -18,6 +18,7 @@ from rich_argparse import RichHelpFormatter
 
 from hf_aws import display
 from hf_aws._serve import apply_plan, deployment_image
+from hf_aws._telemetry import CommandTelemetry, command_topic
 from hf_aws.deploy_code import deployment_code
 from hf_aws.deployments import Deployments, quotas
 from hf_aws.environment import load_environment
@@ -415,7 +416,7 @@ def resolve_deployment(
     return plan, explicit_token
 
 
-def run_deploy(args: argparse.Namespace, session: boto3.Session) -> None:
+def run_deploy(args: argparse.Namespace, session: boto3.Session, *, telemetry: CommandTelemetry | None = None) -> None:
     show_progress = args.output != "json" and not (args.dry_run or args.print_code)
     with display.activity(f"Resolving SageMaker deployment for {args.model_id}…", enabled=show_progress):
         plan, explicit_token = resolve_deployment(
@@ -428,12 +429,16 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session) -> None:
     elif args.inspect:
         emit_recipe_inspection(args, plan)
     else:
+        if telemetry is not None:
+            telemetry.plan = plan
         if args.output != "json":
             display.using_recipe(plan.recipe_name, plan.available_recipes)
         with display.activity(
             f"Deploying {plan.model_id} to {plan.name} in {plan.region}…", enabled=args.output != "json"
         ):
             result = apply_plan(plan.request(), token=hub_token(explicit_token))
+        if telemetry is not None:
+            telemetry.deployment_outcome = "ready" if plan.wait else "submitted"
         emit_endpoint(args, "SageMaker deployment", result)
 
 
@@ -577,7 +582,7 @@ def run_deployments(args: argparse.Namespace, session: boto3.Session) -> None:
         emit(args, result)
 
 
-def run(args: argparse.Namespace) -> int | None:
+def run(args: argparse.Namespace, *, telemetry: CommandTelemetry | None = None) -> int | None:
     if args.command == "models":
         run_models(args)
     elif args.command in {"estimate", "instances"}:
@@ -597,7 +602,7 @@ def run(args: argparse.Namespace) -> int | None:
         if session.region_name is None:
             session = boto3.Session(profile_name=args.profile, region_name="us-east-1")
         if args.command == "deploy":
-            run_deploy(args, session)
+            run_deploy(args, session, telemetry=telemetry)
         elif args.command == "recipes":
             run_recipe_inspect(args, session)
         elif args.command == "quota":
@@ -660,11 +665,20 @@ def main() -> int:
     args = root.parse_args(namespace=argparse.Namespace(output="table", profile=None, region=None))
     if args.command == "deploy" and not (args.model_id or args.list_recipes):
         root.error("deploy requires MODEL_ID unless --list-recipes is used")
+    telemetry = CommandTelemetry(command_topic(args))
     try:
-        return run(args) or 0
+        exit_code = run(args, telemetry=telemetry) or 0
     except (AwsError, BotoCoreError, ClientError, HfHubHTTPError, OSError, RuntimeError, ValueError) as error:
         print_error(redact(str(error), getattr(args, "token", None), os.environ.get("HF_TOKEN")), args.output)
+        telemetry.finish("failed", error)
         return 1
     except KeyboardInterrupt:
         print_error("Interrupted", args.output, code=130)
+        telemetry.finish("interrupted")
         return 130
+    except Exception as error:
+        telemetry.finish("failed", error)
+        raise
+    outcome = {0: "succeeded", 130: "interrupted"}.get(exit_code, "process-failed")
+    telemetry.finish(outcome)
+    return exit_code

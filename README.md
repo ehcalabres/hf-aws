@@ -219,6 +219,27 @@ The command installs the skill to `.agents/skills/hf-aws/SKILL.md`. Pass
 `--global` to install it under your home directory, or `--force` to replace a
 locally modified copy. Use `hf-aws skills install` with the standalone CLI.
 
+## Telemetry
+
+The CLI sends best-effort, unauthenticated usage events through the
+[Hugging Face Hub SDK](https://huggingface.co/docs/huggingface_hub/v2.5.0/en/package_reference/utilities#huggingface_hub.utils.send_telemetry).
+Events include the command, its outcome, and the CLI version. Deployment
+events can also include the model task, serving runtime, and whether the
+endpoint was submitted, became ready, or failed during planning, application,
+or readiness checks. A model ID is included only when the deployment already
+looked it up on the public Hub and confirmed it is public and ungated. Other
+deployments are counted without a model ID.
+
+Pi and OpenCode events distinguish launcher errors, unsuccessful process exits,
+and interruptions. Skill installation events record the command outcome. The
+SDK adds its standard runtime user agent. CLI events omit tokens, AWS account
+details, endpoint names, raw arguments, prompts, installation paths, logs, and
+error messages.
+
+To turn off CLI telemetry, set `HF_AWS_DISABLE_TELEMETRY=1`. The CLI also
+respects `HF_HUB_DISABLE_TELEMETRY=1`, `DO_NOT_TRACK=1`, and `HF_HUB_OFFLINE=1`.
+Events are skipped when the SDK uses a custom Hub endpoint or user-agent origin.
+
 ## Development
 
 ```bash

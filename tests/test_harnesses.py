@@ -64,6 +64,7 @@ def stub_endpoint(stubber: Stubber, status: str):
 
 @pytest.fixture
 def launcher(monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_AWS_DISABLE_TELEMETRY", "1")
     session = boto3.Session(aws_access_key_id="fake", aws_secret_access_key="fake", region_name=REGION)
     client = session.client("sagemaker")
     monkeypatch.setattr(

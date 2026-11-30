@@ -33,6 +33,7 @@ def test_install_bundled_skill(monkeypatch, tmp_path, capsys):
 
 @pytest.fixture(autouse=True)
 def offline_recipe_source(monkeypatch):
+    monkeypatch.setenv("HF_AWS_DISABLE_TELEMETRY", "1")
     monkeypatch.delenv("HF_AWS_RECIPE_SOURCE", raising=False)
     monkeypatch.setattr(recipes, "hf_hub_download", Mock(side_effect=OfflineModeIsEnabled("Offline test")))
 
