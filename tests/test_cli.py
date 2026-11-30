@@ -209,7 +209,7 @@ def test_missing_model_uses_generated_defaults_and_missing_explicit_index_fails(
     assert "Invalid recipe index record" in json.loads(result.err)["error"]
 
 
-def test_recipe_list_reads_model_counts_from_prefixed_index(monkeypatch, capsys, tmp_path):
+def test_recipe_list_browses_catalog_and_lists_recipes_for_exact_model(monkeypatch, capsys, tmp_path):
     recipe = {
         "recipe": "catalog-id",
         "primary": True,
@@ -217,6 +217,7 @@ def test_recipe_list_reads_model_counts_from_prefixed_index(monkeypatch, capsys,
         "instance_types": ["ml.g6.2xlarge"],
         "environment": {},
     }
+    source = ("--recipe-source", "hf://datasets/org/recipes/configs")
     download = mock_recipe_index(
         monkeypatch,
         tmp_path,
@@ -225,14 +226,37 @@ def test_recipe_list_reads_model_counts_from_prefixed_index(monkeypatch, capsys,
         {**recipe, "model_id": "org/a-model", "recipe": "another-id", "primary": False},
     )
     monkeypatch.setattr(cli.boto3, "Session", Mock(side_effect=AssertionError("Listing needs no AWS session")))
-    assert (
-        invoke(monkeypatch, "recipes", "list", "--recipe-source", "hf://datasets/org/recipes/configs", "--json") == 0
-    )
+    assert invoke(monkeypatch, "recipes", "list", *source, "--json") == 0
     assert json.loads(capsys.readouterr().out) == [
         {"model_id": "org/a-model", "recipe_count": 2},
         {"model_id": "org/z-model", "recipe_count": 1},
     ]
     download.assert_called_once_with("org/recipes", "configs/recipes.jsonl", repo_type="dataset", token=None)
+
+    filtered = ("recipes", "list", *source, "--model-id", "org/a-model")
+    deploy = ("deploy", "org/a-model", "--list-recipes", *source)
+    assert invoke(monkeypatch, *filtered, "--token", "fake-token", "--json") == 0
+    download.assert_called_with("org/recipes", "configs/recipes.jsonl", repo_type="dataset", token="fake-token")
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in rows] == ["catalog-id", "another-id"]
+    assert [row["primary"] for row in rows] == [True, False]
+    assert invoke(monkeypatch, *deploy, "--json") == 0
+    assert json.loads(capsys.readouterr().out) == rows
+    assert invoke(monkeypatch, "recipes", "list", *source, "--model-id", "z-model", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+    monkeypatch.setenv("COLUMNS", "140")
+    assert invoke(monkeypatch, "recipes", "list") == 0
+    assert capsys.readouterr().out.strip().endswith("hf aws deploy MODEL_ID --list-recipes")
+    assert invoke(monkeypatch, *filtered) == 0
+    output = capsys.readouterr().out
+    assert "catalog-id (default)" in output
+    assert "another-id" in output
+    assert "org/z-model" not in output
+    assert invoke(monkeypatch, *deploy) == 0
+    assert capsys.readouterr().out == output
+    assert invoke(monkeypatch, "recipes", "list", *source, "--model-id", "org/missing") == 0
+    assert "No optimized recipes found for org/missing" in capsys.readouterr().out
 
     mock_recipe_index(
         monkeypatch, tmp_path, {**recipe, "model_id": "org/a-model"}, {**recipe, "model_id": "org/a-model"}
@@ -383,7 +407,7 @@ def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypa
     assert container["Image"] == f"692866216735.dkr.ecr.eu-south-1.amazonaws.com/{image_path}"
     assert container["Environment"]["SM_VLLM_TENSOR_PARALLEL_SIZE"] == "8"
 
-    assert invoke(monkeypatch, "recipes", "inspect", model_id, *settings, "--json") == 0
+    assert invoke(monkeypatch, *options, "--inspect", "--json") == 0
     inspect = capsys.readouterr().out
     assert "recipe-secret" not in inspect
     assert json.loads(inspect) == {
@@ -398,7 +422,7 @@ def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypa
         ],
     }
     monkeypatch.setenv("COLUMNS", "72")
-    assert invoke(monkeypatch, "recipes", "inspect", model_id, *settings) == 0
+    assert invoke(monkeypatch, *options, "--inspect") == 0
     output = capsys.readouterr().out
     assert container["Image"] in output
     assert "recipe-secret" not in output

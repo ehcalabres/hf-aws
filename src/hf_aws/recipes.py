@@ -59,16 +59,15 @@ def _source_unavailable(error: HfHubHTTPError) -> bool:
     return error.response is not None and error.response.status_code in {401, 403, 404}
 
 
-def list_recipes(source: str, token: str | None) -> list[dict]:
+def read_recipe_catalog(source: str, token: str | None) -> dict[str, dict[str, RecipeOption]]:
     try:
-        index = _dataset_index(source, token)
+        return _dataset_index(source, token)
     except RemoteEntryNotFoundError as error:
         raise AwsError(f"No recipes.jsonl found in {source}") from error
     except HfHubHTTPError as error:
         if _source_unavailable(error):
             raise AwsError(f"Cannot read {source}. Check the source and sign in with hf auth login") from error
         raise
-    return [{"model_id": model_id, "recipe_count": len(recipes)} for model_id, recipes in sorted(index.items())]
 
 
 def _dataset_index(source: str, token: str | None) -> dict[str, dict[str, RecipeOption]]:
