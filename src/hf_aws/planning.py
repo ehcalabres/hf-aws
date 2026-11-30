@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from importlib.resources import files
 from uuid import uuid4
 
@@ -137,9 +137,11 @@ class DeploymentPlan:
     use_hf_token: bool
     schema: dict
     wait: bool
+    public_model_id: str | None = field(default=None, repr=False, compare=False)
 
     def request(self, *, redact_secrets: bool = False) -> dict:
         plan = asdict(self)
+        del plan["public_model_id"]
         package = plan["model_package"]
         spec = package["InferenceSpecification"]
         plan["container_secret_environment"] = [
@@ -208,6 +210,7 @@ def deployment_plan(
             raise AwsError(f"{key} is set by the deployment plan. Use MODEL_ID, --tensor-parallel-size, or --token")
     task = custom.get("HF_TASK") or None
     use_hf_token = token is not None
+    public_model_id = None
     options = load_recipes(model_id, recipe_source, token, use_default_source=use_default_recipe_source)
     package, source = None, "default"
     recipe_metadata = {}
@@ -247,6 +250,8 @@ def deployment_plan(
             info = HfApi().model_info(model_id, token=token)
             task = info.pipeline_tag or "text-generation"
             use_hf_token = use_hf_token or bool(info.gated or info.private)
+            if info.private is False and info.gated is False:
+                public_model_id = info.id
         vllm = task in VLLM_TASKS
 
     if tensor_parallel_size is not None and (not vllm or tensor_parallel_size < 1):
@@ -307,6 +312,7 @@ def deployment_plan(
         use_hf_token,
         get_schema_samples(task, model_id),
         wait,
+        public_model_id=public_model_id,
     )
 
 
