@@ -173,6 +173,52 @@ and summarizes the cheapest compatible instance. Pass `--json` or `-o json`
 at any command level for machine-readable results. Errors go to stderr in
 the selected format. Dry runs always emit JSON and code export emits Python.
 
+## Coding agents
+
+Run [Pi 1.x](https://docs.pi.dev/latest/quickstart) or [OpenCode 2.x](https://opencode.ai/download)
+from your project directory. The executable must be on `PATH`. Use an
+`InService` real-time endpoint with a single production variant and container
+that supports streaming OpenAI Chat Completions. For file and shell tools,
+choose a model with tool calling enabled in the container.
+
+```bash
+hf aws pi my-coder --region us-west-2 --profile work
+hf aws opencode my-coder --region us-west-2 -- run "Explain this repository"
+hf aws pi my-coder --region us-west-2 -- --continue -p "Summarize the last change"
+```
+
+The launchers resolve the served model ID from the SageMaker model settings.
+Use `--model` if the container serves a different ID. The context limit comes
+from `SM_VLLM_MAX_MODEL_LEN` when it is set to a token count, and defaults to
+8,192 tokens otherwise. Use `--context-window` and `--max-tokens` to match
+your deployment. Put Pi or OpenCode arguments after `--`.
+
+The CLI generates a short-lived bearer token from the selected AWS profile and
+passes it to the harness through its environment. The AWS identity needs
+`sagemaker:DescribeEndpoint`, `sagemaker:DescribeEndpointConfig`, and
+`sagemaker:DescribeModel` to discover the deployment and
+`sagemaker:CallWithBearerToken` and `sagemaker:InvokeEndpoint` to use it.
+Relaunch after the token or its underlying AWS credentials expire. See the
+[SageMaker OpenAI-compatible API guide](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-openai-compatible.html).
+
+Pi saves sessions in a separate profile for each AWS account, Region, and
+endpoint. OpenCode uses a standalone server for the launch and retains its
+usual session storage.
+
+## Agent skill
+
+Install the bundled [hf-aws skill](skills/hf-aws/SKILL.md) from your project
+directory so agents can discover the CLI's planning, deployment, and inference
+workflows.
+
+```bash
+hf aws skills install
+```
+
+The command installs the skill to `.agents/skills/hf-aws/SKILL.md`. Pass
+`--global` to install it under your home directory, or `--force` to replace a
+locally modified copy. Use `hf-aws skills install` with the standalone CLI.
+
 ## Development
 
 ```bash
@@ -182,5 +228,4 @@ uv run ruff format --check
 uv run pytest
 ```
 
-The tests use stubs for AWS and Hub API calls. The
-[agent skill](skills/hf-aws/SKILL.md) documents the planning and endpoint workflow.
+The tests use stubs for AWS and Hub API calls.
