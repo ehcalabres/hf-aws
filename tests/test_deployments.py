@@ -119,7 +119,7 @@ def test_quotas_hide_non_endpoint_limits():
 
 
 @pytest.mark.parametrize("optimized,wait", [(False, True), (True, False)])
-def test_apply_plan_creates_endpoint_from_resolved_recipe(monkeypatch, optimized, wait):
+def test_apply_plan_creates_endpoint_from_resolved_recipe(monkeypatch, tmp_path, optimized, wait):
     model_id = "example/model" if optimized else "openai-community/gpt2"
     source = None
     if optimized:
@@ -127,9 +127,7 @@ def test_apply_plan_creates_endpoint_from_resolved_recipe(monkeypatch, optimized
         image = f"123456789012.dkr.ecr.{REGION}.amazonaws.com/custom:1"
         row = {
             "model_id": model_id,
-            "file": f"{model_id}.json",
             "recipe": "long-context",
-            "spec_name": "long-context",
             "primary": False,
             "image": image,
             "environment": {
@@ -144,8 +142,10 @@ def test_apply_plan_creates_endpoint_from_resolved_recipe(monkeypatch, optimized
                 "startup_health_check_timeout_s": 2400,
             },
         }
-        monkeypatch.setattr(recipes, "_dataset_index", Mock(return_value={model_id: [row]}))
-        monkeypatch.setattr(recipes, "hf_hub_download", Mock(side_effect=AssertionError("Only the index is needed")))
+        path = tmp_path / "recipes.jsonl"
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        download = Mock(return_value=path)
+        monkeypatch.setattr(recipes, "hf_hub_download", download)
     plan = deployment_plan(
         model_id,
         name=NAME,
@@ -172,6 +172,7 @@ def test_apply_plan_creates_endpoint_from_resolved_recipe(monkeypatch, optimized
     assert container["Environment"]["SM_VLLM_TENSOR_PARALLEL_SIZE"] == ("8" if optimized else "2")
     assert container["Environment"]["SM_VLLM_HOST"] == "0.0.0.0"
     if optimized:
+        download.assert_called_once_with("example/recipes", "recipes.jsonl", repo_type="dataset", token="fake-token")
         assert container["Environment"]["SM_VLLM_TOKENIZER_MODE"] == "auto"
         assert container["Environment"]["SM_VLLM_MAX_MODEL_LEN"] == "8192"
         assert container["Image"] == image

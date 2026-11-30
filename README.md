@@ -91,39 +91,28 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --recipe p5-48xlarge-vllm-tp8-a
 
 `deploy MODEL_ID` automatically uses the primary optimized recipe when one is
 available. `--list-recipes` lists all models with recipes when used on its own.
-With a model ID, it compares the primary and named alternatives. `--recipe NAME`
-selects an alternative for deployment or preview.
+With a model ID, it compares the available recipes. `--recipe NAME` selects a
+specific recipe for deployment or preview.
 `--inspect` shows the configured IAM role, instance type, image URI, and
 environment for each container after applying overrides. Credential values are
 redacted, and automatic IAM role discovery runs during deployment. Use `--json`
 for machine-readable list or inspection output. The `recipes list` and
 `recipes inspect` commands are also available.
 
-To use another source, set `HF_AWS_RECIPE_SOURCE` or pass `--recipe-source`
-with a URI such as `hf://datasets/ORG/DATASET` or `hf://buckets/ORG/BUCKET`.
-Either URI can include a directory prefix. Store a ModelPackage at
-`<model-id>.json`. Its `InferenceSpecification` defines the primary recipe and
-`AdditionalInferenceSpecifications` defines alternatives using each entry's
-`Name` as its selector.
+To use another catalog, set `HF_AWS_RECIPE_SOURCE` or pass `--recipe-source`
+with a URI such as `hf://datasets/ORG/DATASET`. The URI can include a directory
+prefix that contains `recipes.jsonl`.
 
-For datasets with `recipes.jsonl`, the CLI uses the index for browsing,
-inspection, and deployment. The index supplies the image, environment,
-preferred instance, deployment settings, and benchmark metadata. Dry runs and
-Python exports build their ModelPackage configuration from these fields. The
-index's `file` field is retained as a package reference in `recipe_metadata`.
-Datasets without an index and Hub buckets use package file discovery.
-`--inspect` shows benchmark metrics when available. JSON previews also include
-the CloudFormation template URL.
-`--list-recipes` shows the indexed recipe IDs and marks the automatic default.
-`--recipe` also accepts legacy primary aliases such as `primary-part-2`.
+The CLI uses `recipes.jsonl` for browsing, inspection, and deployment. Each
+row supplies a recipe ID, image, environment, supported instance types, and
+optional deployment settings and benchmark metadata. Recipe IDs must be unique
+within a model. `--list-recipes` shows the IDs in catalog order and marks the
+first recipe flagged `primary` as the default. If none are flagged, the first
+recipe is the default. Use the displayed ID with `--recipe`.
 
-For larger catalogs, store consecutive `<model-id>-part-1.json`,
-`<model-id>-part-2.json`, and so on. The CLI groups the parts under a single
-model. Part 1 supplies the automatic default. For packages discovered without
-an index, primaries are listed as `primary`, `primary-part-2`, and so on.
-If a name occurs in multiple parts, the CLI appends `@part-N` to distinguish
-the options. With file discovery, inspect and dry-run output show the selected
-package file. When `<model-id>.json` exists, file discovery uses that file.
+Dry runs and Python exports build their ModelPackage configuration from the
+selected row. `--inspect` shows benchmark metrics when available. JSON previews
+also include the CloudFormation template URL.
 
 Deployment planning generates a default ModelPackage when the model has no
 recipe or the default dataset is unavailable to the caller. An inaccessible
@@ -135,14 +124,13 @@ newer Hugging Face vLLM tags, it can use the same AWS-owned registry account
 in both regions. Custom ECR images and S3 artifacts referenced by the recipe
 need to be in the deployment region.
 
-For an indexed recipe, the catalog's preferred instance is the default. For
-legacy packages, the CLI defaults to the first supported real-time instance.
-With `--instance-type`, the CLI uses the primary recipe
-if compatible or chooses the sole alternative that lists that type. When
+The selected recipe uses its preferred instance, or the first supported instance
+if no preference is recorded. With `--instance-type`, the CLI uses the default
+recipe if compatible or chooses the sole alternative that lists that type. When
 multiple alternatives match, select one with `--recipe`. `--instance-type` is
 required for a selected recipe that omits the list. `--tensor-parallel-size`
 overrides recipe tensor parallelism for vLLM. Pass repeatable `--env KEY=VALUE`
-or `--env-file PATH` to override the first container's environment. Inline
+or `--env-file PATH` to override the container's environment. Inline
 values override files. Use `--token` for a private or gated model loaded by a
 recipe container.
 

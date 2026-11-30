@@ -24,7 +24,7 @@ from hf_aws.environment import load_environment
 from hf_aws.errors import AwsError, redact
 from hf_aws.hf_mem import EstimateOptions
 from hf_aws.planning import DeploymentPlan, deployment_plan, estimate, hub_token, load_catalog, projection
-from hf_aws.recipes import DEFAULT_RECIPE_SOURCE, list_recipes, load_recipes
+from hf_aws.recipes import DEFAULT_RECIPE_SOURCE, list_recipes, load_recipes, select_recipe
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -133,7 +133,9 @@ def deployment_options(command: argparse.ArgumentParser, *, model_required: bool
 
 
 def recipe_source_option(command) -> None:
-    command.add_argument("--recipe-source", help="Hub dataset or bucket URI (or set HF_AWS_RECIPE_SOURCE)")
+    command.add_argument(
+        "--recipe-source", help="Hub dataset URI containing recipes.jsonl (or set HF_AWS_RECIPE_SOURCE)"
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -203,7 +205,7 @@ def parser() -> argparse.ArgumentParser:
     recipe_actions = recipes.add_subparsers(
         prog=recipes.prog, dest="action", required=True, title="Commands", metavar=""
     )
-    recipe_list = recipe_actions.add_parser("list", help="List recipes in the Hub dataset or bucket.")
+    recipe_list = recipe_actions.add_parser("list", help="List models in the Hub recipe catalog.")
     shared_options(recipe_list)
     recipe_source_option(recipe_list)
     recipe_list.add_argument("--token", help="Hugging Face token for the recipe source")
@@ -405,21 +407,13 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session) -> None:
 def run_recipe_list(args: argparse.Namespace) -> None:
     source = configured_recipe_source(args) or DEFAULT_RECIPE_SOURCE
     rows = list_recipes(source, args.token)
-    indexed = bool(rows and "recipe_count" in rows[0])
-    if args.output != "json":
-        for row in rows:
-            if parts := row.get("parts"):
-                row["path"] = f"{row['path']} (+{len(parts) - 1} more)"
     emit_listing(
         args,
         f"SageMaker recipes · {source}",
-        {
-            "model_id": "Model",
-            "path": "Package reference" if indexed else "Recipe file",
-            **({"recipe_count": "Recipes"} if indexed else {}),
-        },
+        {"model_id": "Model", "recipe_count": "Recipes"},
         rows,
         empty=f"No recipes found in {source}.",
+        numeric=("Recipes",),
     )
 
 
@@ -434,16 +428,16 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
         use_default_source=True,
     )
     rows = []
-    for index, (name, option) in enumerate(options.items()):
-        spec = option.specification
-        env = spec["Containers"][0].get("Environment", {})
+    default = select_recipe(options, None, None, args.model_id) if options else None
+    for name, option in options.items():
+        env = option.environment
         metadata = option.metadata
         rows.append(
             {
                 "name": name,
-                "primary": index == 0,
+                "primary": name == default,
                 "recipe_source": option.source,
-                "instances": spec.get("SupportedRealtimeInferenceInstanceTypes", []),
+                "instances": option.instance_types,
                 "context_tokens": metadata.get("context_length", env.get("SM_VLLM_MAX_MODEL_LEN")),
                 "features": [
                     label

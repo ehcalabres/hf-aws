@@ -172,7 +172,7 @@ def recipe_benchmarks(console: Console, metadata: dict) -> None:
 
 def model_recipes(model_id: str, source: str, rows: list[dict]) -> None:
     console = terminal()
-    indexed = any("capabilities" in row.get("recipe_metadata", {}) for row in rows)
+    has_capabilities = any("capabilities" in row.get("recipe_metadata", {}) for row in rows)
 
     def details(row: dict) -> tuple[Text, ...]:
         metadata = row.get("recipe_metadata", {})
@@ -183,7 +183,7 @@ def model_recipes(model_id: str, source: str, rows: list[dict]) -> None:
         else:
             types = ", ".join(instances)
         features = row["features"]
-        if indexed:
+        if has_capabilities:
             features = [
                 key.replace("_", " ").capitalize()
                 for key, passed in metadata.get("capabilities", {}).items()
@@ -200,7 +200,7 @@ def model_recipes(model_id: str, source: str, rows: list[dict]) -> None:
     table(
         console,
         f"SageMaker recipes for {model_id} · {source}",
-        ("Recipe", "Instance types", "Context", "Capabilities" if indexed else "Features"),
+        ("Recipe", "Instance types", "Context", "Capabilities" if has_capabilities else "Features"),
         (details(row) for row in rows),
         numeric=("Context",),
         empty=f"No optimized recipes found for {model_id}. Deployment will use generated settings.",

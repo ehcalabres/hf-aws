@@ -3,7 +3,6 @@
 import json
 import math
 import re
-from copy import deepcopy
 from dataclasses import asdict, dataclass
 from importlib.resources import files
 from uuid import uuid4
@@ -218,39 +217,28 @@ def deployment_plan(
         option = options[recipe_name]
         source = option.source
         recipe_metadata = option.metadata
-        spec = deepcopy(option.specification)
-        spec.pop("Name", None)
-        spec.pop("Description", None)
-        if option.package is None:
-            package = model_package(recipe_metadata.get("package_name") or name, model_id, spec)
-        else:
-            package = {
-                key: value for key, value in option.package.items() if key != "AdditionalInferenceSpecifications"
-            }
-            package["InferenceSpecification"] = spec
-        containers = spec["Containers"]
-        if any(container.get("ProductId") or container.get("AdditionalS3DataSource") for container in containers):
-            raise AwsError(f"Recipe '{recipe_name}' requires a registered SageMaker model package for deployment")
-        supported = spec.get("SupportedRealtimeInferenceInstanceTypes", [])
+        supported = option.instance_types
         if instance_type is None:
             if not supported:
                 raise AwsError(f"Recipe '{recipe_name}' has no instance type list. Specify --instance-type")
             instance_type = recipe_metadata.get("instance", {}).get("type") or supported[0]
         if supported and instance_type not in supported:
             raise AwsError(f"Recipe '{recipe_name}' supports these real-time instances: {', '.join(supported)}")
-        for container in containers:
-            container["Image"] = image_for_region(container["Image"], region, instance_type, source)
-            if "SM_VLLM_MODEL" in container.get("Environment", {}):
-                container["Environment"].setdefault("SM_VLLM_HOST", "0.0.0.0")
-        primary = containers[0]
-        env = {**primary.get("Environment", {}), **custom}
-        primary["Environment"] = env
-        vllm = "SM_VLLM_MODEL" in env or "vllm" in primary["Image"].split("/", 1)[-1].split(":", 1)[0]
-        for container in containers:
-            timeout = container.get("Environment", {}).get("VLLM_ENGINE_READY_TIMEOUT_S", "")
-            if timeout.isdecimal():
-                engine_ready_timeout = max(engine_ready_timeout, min(int(timeout), 3600))
-        task = task or env.get("HF_TASK") or package.get("Task") or ("text-generation" if vllm else "unknown")
+        image = image_for_region(option.image, region, instance_type, source)
+        env = dict(option.environment)
+        if "SM_VLLM_MODEL" in env:
+            env.setdefault("SM_VLLM_HOST", "0.0.0.0")
+        env.update(custom)
+        spec = {
+            "Containers": [{"Image": image, "Environment": env}],
+            "SupportedRealtimeInferenceInstanceTypes": supported,
+        }
+        package = model_package(name, model_id, spec)
+        vllm = "SM_VLLM_MODEL" in env or "vllm" in image.split("/", 1)[-1].split(":", 1)[0]
+        timeout = env.get("VLLM_ENGINE_READY_TIMEOUT_S", "")
+        if timeout.isdecimal():
+            engine_ready_timeout = min(int(timeout), 3600)
+        task = task or env.get("HF_TASK") or ("text-generation" if vllm else "unknown")
         server = "vllm" if vllm else "custom"
     else:
         if recipe_name is not None:
