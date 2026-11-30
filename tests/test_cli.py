@@ -18,8 +18,11 @@ def invoke(monkeypatch, *args):
 
 @pytest.fixture(autouse=True)
 def offline_recipe_source(monkeypatch):
+    index = recipes._dataset_index
     monkeypatch.delenv("HF_AWS_RECIPE_SOURCE", raising=False)
     monkeypatch.setattr(recipes, "hf_hub_download", Mock(side_effect=OfflineModeIsEnabled("Offline test")))
+    monkeypatch.setattr(recipes, "_dataset_index", Mock(return_value=None))
+    return index
 
 
 def test_catalog_projected_cost(monkeypatch, capsys):
@@ -283,6 +286,107 @@ def test_deploy_selects_from_all_recipe_parts(monkeypatch, capsys, tmp_path, kin
             item.path = f"{stem}-part-3.json"
     assert invoke(monkeypatch, *args, "--dry-run") == 1
     assert "Incomplete recipe parts" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_recipe_index_lists_metadata_and_loads_only_selected_package(
+    monkeypatch, capsys, tmp_path, offline_recipe_source
+):
+    monkeypatch.setattr(recipes, "_dataset_index", offline_recipe_source)
+    model = "example/model"
+    first, selected = (f"{model}-part-{n}.json" for n in (1, 2))
+    image = "763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm@sha256:" + "a" * 64
+    env = {"SM_VLLM_MODEL": model, "API_KEY": "recipe-secret"}
+    record = {
+        "model_id": model,
+        "file": selected,
+        "recipe": "long-context",
+        "spec_name": "primary",
+        "primary": True,
+        "image": image,
+        "environment": json.dumps(env),
+        "instance_types": ["ml.g6.2xlarge", "ml.g6.4xlarge"],
+        "instance": {"type": "ml.g6.4xlarge"},
+        "context_length": 4096,
+        "deployment": {
+            "inference_ami_version": "al2-ami-sagemaker-inference-gpu-3-1",
+            "startup_health_check_timeout_s": 1200,
+        },
+        "capabilities": {"chat": True, "vision": False},
+        "measured": {"region": "us-east-2", "date": "2026-11-28", "max_concurrency": 64},
+        "metrics": [
+            {
+                "suite": "single-request",
+                "concurrency": 1,
+                "output_throughput": 18.482,
+                "request_throughput": 0.009,
+                "median_ttft_ms": 274.016,
+                "median_tpot_ms": 54.011,
+                "cost_per_million_output_tokens_usd": 63.182,
+            },
+            {"suite": "concurrency", "concurrency": 64, "output_throughput": 369.386},
+        ],
+        "cloudformation_template_url": "https://example.invalid/template.json",
+    }
+    index = tmp_path / "recipes.jsonl"
+    index.write_text(
+        json.dumps(record) + "\n" + json.dumps({**record, "file": first, "recipe": "short-context"}) + "\n",
+        encoding="utf-8",
+    )
+    package = recipes.default_package("example", model, image, "ml.g6.4xlarge", env)
+    package_path = tmp_path / "package.json"
+    package_path.write_text(json.dumps(package), encoding="utf-8")
+    fetched = []
+
+    def download(repo_id, filename, *, repo_type, token, revision=None, dry_run=False):
+        assert repo_id == "hf-rev/sagemaker-recipes" and repo_type == "dataset"
+        if dry_run:
+            assert filename == "recipes.jsonl"
+            return Mock(commit_hash="index-revision")
+        assert revision == "index-revision"
+        fetched.append(filename)
+        return {"recipes.jsonl": index, selected: package_path}[filename]
+
+    monkeypatch.setattr(recipes, "hf_hub_download", download)
+    assert invoke(monkeypatch, "deploy", "--list-recipes", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"model_id": model, "path": first, "parts": [first, selected], "recipe_count": 2}
+    ]
+    assert invoke(monkeypatch, "deploy", model, "--list-recipes", "--json") == 0
+    listing = capsys.readouterr().out
+    rows = json.loads(listing)
+    assert [row["name"] for row in rows] == ["primary", "primary-part-2"]
+    assert rows[1]["context_tokens"] == 4096
+    assert rows[1]["recipe_metadata"]["metrics"] == record["metrics"]
+    assert "recipe-secret" not in listing
+    assert fetched == ["recipes.jsonl", "recipes.jsonl"]
+
+    assert invoke(monkeypatch, "deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--dry-run") == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert fetched[-2:] == ["recipes.jsonl", selected]
+    assert plan["recipe_name"] == "primary-part-2"
+    assert plan["instance_type"] == "ml.g6.4xlarge"
+    assert plan["startup_timeout_seconds"] == 1200
+    assert plan["inference_ami_version"] == record["deployment"]["inference_ami_version"]
+    assert plan["model_package"]["InferenceSpecification"]["Containers"][0]["Image"] == image.replace(
+        "us-west-2", "us-east-1"
+    )
+
+    monkeypatch.setenv("COLUMNS", "80")
+    assert invoke(monkeypatch, "deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--inspect") == 0
+    benchmarks = capsys.readouterr().out.partition("Benchmarks")[2]
+    for detail in (
+        "us-east-2",
+        "2026-11-28",
+        "Max concurrency 64",
+        "single-request",
+        "18.5",
+        "0.009",
+        "274.0",
+        "54.0",
+        "63.18",
+        "369.4",
+    ):
+        assert detail in benchmarks
 
 
 def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypatch, capsys, tmp_path):

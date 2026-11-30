@@ -144,6 +144,21 @@ def test_apply_plan_creates_endpoint_from_model_package(monkeypatch, tmp_path, o
         package["InferenceSpecification"]["Containers"][0]["Environment"]["SM_VLLM_MAX_MODEL_LEN"] = "2048"
         path = tmp_path / "recipe.json"
         path.write_text(json.dumps(package), encoding="utf-8")
+        row = {
+            "model_id": model_id,
+            "file": f"{model_id}.json",
+            "recipe": "long-context",
+            "spec_name": "long-context",
+            "primary": False,
+            "image": image,
+            "environment": alternative["Containers"][0]["Environment"],
+            "instance_types": ["ml.p5e.48xlarge"],
+            "deployment": {
+                "inference_ami_version": "al2-ami-sagemaker-inference-gpu-3-1",
+                "startup_health_check_timeout_s": 2400,
+            },
+        }
+        monkeypatch.setattr(recipes, "_dataset_index", Mock(return_value=({model_id: [row]}, "index-revision")))
         monkeypatch.setattr(recipes, "hf_hub_download", Mock(return_value=path))
     plan = deployment_plan(
         model_id,
@@ -195,9 +210,11 @@ def test_apply_plan_creates_endpoint_from_model_package(monkeypatch, tmp_path, o
         "ModelName": resource,
         "InstanceType": "ml.p5e.48xlarge" if optimized else "ml.g5.12xlarge",
         "InitialInstanceCount": 2,
-        "ContainerStartupHealthCheckTimeoutInSeconds": 3600 if optimized else 1800,
+        "ContainerStartupHealthCheckTimeoutInSeconds": 2400 if optimized else 1800,
     }
-    if "-cu130-" in container["Image"]:
+    if optimized:
+        variant["InferenceAmiVersion"] = "al2-ami-sagemaker-inference-gpu-3-1"
+    elif "-cu130-" in container["Image"]:
         variant["InferenceAmiVersion"] = "al2023-ami-sagemaker-inference-gpu-4-1"
     stubber.add_response(
         "create_endpoint_config",

@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,13 +35,31 @@ IMAGE_FRAMEWORKS = {
     "tei": "huggingface-tei",
     "tei-cpu": "huggingface-tei-cpu",
 }
+INDEX_METADATA = (
+    "recipe",
+    "spec_name",
+    "primary",
+    "package_name",
+    "instance",
+    "engine",
+    "model_revision",
+    "context_length",
+    "deployment",
+    "capabilities",
+    "failed_checks",
+    "measured",
+    "metrics",
+    "cloudformation_template_url",
+)
 
 
 @dataclass(frozen=True)
 class RecipeOption:
     source: str
-    package: dict
+    package: dict | None
     specification: dict
+    metadata: dict = field(default_factory=dict)
+    revision: str | None = None
 
 
 def _source_parts(source: str) -> tuple[str, str, str]:
@@ -66,6 +84,17 @@ def list_recipes(source: str, token: str | None) -> list[dict]:
     api = HfApi()
     try:
         if kind == "datasets":
+            indexed = _dataset_index(repo_id, prefix, token)
+            if indexed is not None:
+                groups, _ = indexed
+                rows = []
+                for model_id, recipes in sorted(groups.items()):
+                    paths = list(dict.fromkeys(row["file"] for row in recipes))
+                    entry = {"model_id": model_id, "path": paths[0], "recipe_count": len(recipes)}
+                    if len(paths) > 1:
+                        entry["parts"] = paths
+                    rows.append(entry)
+                return rows
             files = api.list_repo_tree(
                 repo_id, path_in_repo=prefix.rstrip("/") or None, repo_type="dataset", recursive=True, token=token
             )
@@ -99,6 +128,122 @@ def list_recipes(source: str, token: str | None) -> list[dict]:
             row["parts"] = [entry for _, entry in entries]
         rows.append(row)
     return rows
+
+
+def _dataset_index(repo_id: str, prefix: str, token: str | None) -> tuple[dict[str, list[dict]], str] | None:
+    filename = f"{prefix}recipes.jsonl"
+    location = f"hf://datasets/{repo_id}/{filename}"
+    try:
+        info = hf_hub_download(repo_id, filename, repo_type="dataset", token=token, dry_run=True)
+    except RemoteEntryNotFoundError:
+        return None
+    revision = info.commit_hash
+    path = hf_hub_download(repo_id, filename, repo_type="dataset", revision=revision, token=token)
+
+    groups: dict[str, list[dict]] = {}
+    with Path(path).open(encoding="utf-8") as index:
+        for number, line in enumerate(index, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                _validate_index_row(row)
+            except (KeyError, TypeError, ValueError, AwsError) as error:
+                raise AwsError(f"Invalid recipe index record at {location}, line {number}") from error
+            row["file"] = f"{prefix}{row['file']}"
+            groups.setdefault(row["model_id"], []).append(row)
+
+    for model_id, rows in groups.items():
+        if len({(row["file"], row["spec_name"]) for row in rows}) != len(rows):
+            raise AwsError(f"Duplicate recipe specifications for {model_id} in {location}")
+        rows.sort(key=lambda row: (_part_number(row["file"]), row["file"], not row["primary"]))
+    return groups, revision
+
+
+def _validate_index_row(row: dict) -> None:
+    model_id, path, spec_name = row["model_id"], row["file"], row["spec_name"]
+    validate_repo_id(model_id)
+    if (
+        not isinstance(path, str)
+        or not path.endswith(".json")
+        or any(part in {"", ".", ".."} for part in path.split("/"))
+        or "\\" in path
+    ):
+        raise ValueError("Invalid relative ModelPackage file path")
+    if not RECIPE_NAME.fullmatch(spec_name):
+        raise ValueError("Invalid inference specification name")
+    if not isinstance(row["image"], str) or "/" not in row["image"] or any(c.isspace() for c in row["image"]):
+        raise ValueError("Invalid container image")
+    environment = row["environment"]
+    row["environment"] = validate_environment(json.loads(environment) if isinstance(environment, str) else environment)
+    instances = row["instance_types"]
+    if not isinstance(instances, list) or any(not INSTANCE_TYPE.fullmatch(item) for item in instances):
+        raise ValueError("Invalid instance types")
+    row.setdefault("primary", spec_name == "primary")
+    if not isinstance(row["primary"], bool):
+        raise ValueError("Invalid primary flag")
+    row.setdefault("recipe", spec_name)
+    if not RECIPE_NAME.fullmatch(row["recipe"]):
+        raise ValueError("Invalid recipe name")
+    for key in ("instance", "engine", "deployment", "capabilities"):
+        if key in row and not isinstance(row[key], dict):
+            raise ValueError(f"Invalid {key}")
+    preferred = row.get("instance", {}).get("type")
+    if preferred is not None and preferred not in instances:
+        raise ValueError("Preferred instance is outside the supported types")
+    timeout = row.get("deployment", {}).get("startup_health_check_timeout_s")
+    if timeout is not None and (type(timeout) is not int or not 60 <= timeout <= 3600):
+        raise ValueError("Invalid startup health check timeout")
+    ami = row.get("deployment", {}).get("inference_ami_version")
+    if ami is not None and (not isinstance(ami, str) or not ami):
+        raise ValueError("Invalid inference AMI")
+
+
+def _part_number(path: str) -> int:
+    part = PART_SUFFIX.search(path)
+    return int(part[1]) if part else 0
+
+
+def _indexed_options(repo_id: str, rows: list[dict], revision: str) -> dict[str, RecipeOption]:
+    names = Counter(row["recipe"] for row in rows if not row["primary"])
+    options = {}
+    for row in rows:
+        part = _part_number(row["file"]) or 1
+        if row["primary"]:
+            name = "primary" if not options else f"primary-part-{part}"
+            if name in names:
+                name = f"@{name}"
+        else:
+            name = row["recipe"]
+            if names[name] > 1:
+                name = f"{name}@part-{part}"
+        source = f"hf://datasets/{repo_id}/{row['file']}"
+        if name in options:
+            raise AwsError(f"Duplicate recipe selector '{name}' in {source}")
+        specification = {
+            "SupportedRealtimeInferenceInstanceTypes": row["instance_types"],
+            "Containers": [{"Image": row["image"], "Environment": row["environment"]}],
+        }
+        metadata = {key: row[key] for key in INDEX_METADATA if key in row}
+        options[name] = RecipeOption(source, None, specification, metadata, revision)
+    return options
+
+
+def resolve_recipe(option: RecipeOption, token: str | None) -> tuple[dict, dict]:
+    if option.package is not None:
+        return option.package, option.specification
+    _, repo_id, prefix = _source_parts(option.source)
+    try:
+        path = hf_hub_download(repo_id, prefix.rstrip("/"), repo_type="dataset", revision=option.revision, token=token)
+    except (HfHubHTTPError, OSError) as error:
+        raise AwsError(f"Cannot download indexed recipe file {option.source} at revision {option.revision}") from error
+    package = read_recipe(Path(path), option.source)
+    if option.metadata["primary"]:
+        return package, package["InferenceSpecification"]
+    for spec in package.get("AdditionalInferenceSpecifications", []):
+        if spec["Name"] == option.metadata["spec_name"]:
+            return package, spec
+    raise AwsError(f"Recipe '{option.metadata['spec_name']}' is missing from {option.source}")
 
 
 def _model_files(paths: Iterable[str], filename: str) -> list[str]:
@@ -194,6 +339,9 @@ def load_recipes(
     kind, repo_id, prefix = _source_parts(source)
     filename = f"{prefix}{model_id}.json"
     try:
+        if kind == "datasets" and (indexed := _dataset_index(repo_id, prefix, token)) is not None:
+            groups, revision = indexed
+            return _indexed_options(repo_id, groups.get(model_id, []), revision)
         packages = (_dataset_recipes if kind == "datasets" else _bucket_recipes)(repo_id, filename, token)
     except (LocalEntryNotFoundError, OfflineModeIsEnabled):
         if implicit:
@@ -270,9 +418,12 @@ def select_recipe(options: dict[str, RecipeOption], name: str | None, instance_t
     primary = next(iter(options))
     hint = f"Run hf aws deploy {model_id} --list-recipes"
     if name is not None:
-        if name not in options:
-            raise AwsError(f"Unknown recipe '{name}' for {model_id}. {hint}")
-        return name
+        if name in options:
+            return name
+        aliases = [key for key, option in options.items() if option.metadata.get("recipe") == name]
+        if len(aliases) == 1:
+            return aliases[0]
+        raise AwsError(f"Unknown or ambiguous recipe '{name}' for {model_id}. {hint}")
     if instance_type is None:
         return primary
 
@@ -310,10 +461,10 @@ def image_for_region(image: str, region: str, instance_type: str, location: str)
     elif framework in {"huggingface-tei", "huggingface-tei-cpu"}:
         version = tag.partition("-tei")[2].partition("-")[0]
 
-    if version and framework in image_uris.list_frameworks():
+    if (version or digest_separator) and framework in image_uris.list_frameworks():
         try:
             # The Hugging Face vLLM DLC publishes new tags to its regional registries before SDK catalog updates.
-            known_version = version
+            known_version = version or None
             if framework == "huggingface-vllm" and version not in image_uris.list_versions(framework, "inference"):
                 known_version = None
             original = image_uris.retrieve(framework, region=source_region, version=known_version, **options)

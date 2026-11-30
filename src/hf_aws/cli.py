@@ -412,7 +412,11 @@ def run_recipe_list(args: argparse.Namespace) -> None:
     emit_listing(
         args,
         f"SageMaker recipes · {source}",
-        {"model_id": "Model", "path": "Recipe file"},
+        {
+            "model_id": "Model",
+            "path": "Recipe file",
+            **({"recipe_count": "Recipes"} if rows and "recipe_count" in rows[0] else {}),
+        },
         rows,
         empty=f"No recipes found in {source}.",
     )
@@ -432,13 +436,14 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
     for index, (name, option) in enumerate(options.items()):
         spec = option.specification
         env = spec["Containers"][0].get("Environment", {})
+        metadata = option.metadata
         rows.append(
             {
                 "name": name,
                 "primary": index == 0,
                 "recipe_source": option.source,
                 "instances": spec.get("SupportedRealtimeInferenceInstanceTypes", []),
-                "context_tokens": env.get("SM_VLLM_MAX_MODEL_LEN"),
+                "context_tokens": metadata.get("context_length", env.get("SM_VLLM_MAX_MODEL_LEN")),
                 "features": [
                     label
                     for enabled, label in (
@@ -448,6 +453,7 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
                     )
                     if enabled
                 ],
+                **({"recipe_metadata": metadata} if metadata else {}),
             }
         )
     if args.output == "json":
@@ -477,6 +483,8 @@ def emit_recipe_inspection(args: argparse.Namespace, plan: DeploymentPlan) -> No
         "instance_type": plan.instance_type,
         "containers": containers,
     }
+    if plan.recipe_metadata:
+        result["recipe_metadata"] = plan.recipe_metadata
     if args.output == "json":
         emit(args, result)
     else:

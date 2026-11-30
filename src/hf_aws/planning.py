@@ -20,6 +20,7 @@ from hf_aws.recipes import (
     default_package,
     image_for_region,
     load_recipes,
+    resolve_recipe,
     select_recipe,
 )
 from hf_aws.schemas import get_schema_samples
@@ -128,9 +129,11 @@ class DeploymentPlan:
     instance_count: int
     tensor_parallel_size: int | None
     startup_timeout_seconds: int
+    inference_ami_version: str | None
     model_package: dict
     recipe_source: str
     recipe_name: str | None
+    recipe_metadata: dict
     available_recipes: list[str]
     use_hf_token: bool
     schema: dict
@@ -208,24 +211,27 @@ def deployment_plan(
     use_hf_token = token is not None
     options = load_recipes(model_id, recipe_source, token, use_default_source=use_default_recipe_source)
     package, source = None, "default"
+    recipe_metadata = {}
     engine_ready_timeout = 0
     if options:
         recipe_name = select_recipe(options, recipe_name, instance_type, model_id)
         option = options[recipe_name]
         source = option.source
-        spec = deepcopy(option.specification)
+        recipe_metadata = option.metadata
+        package, specification = resolve_recipe(option, token)
+        spec = deepcopy(specification)
         spec.pop("Name", None)
         spec.pop("Description", None)
-        package = {key: value for key, value in option.package.items() if key != "AdditionalInferenceSpecifications"}
+        package = {key: value for key, value in package.items() if key != "AdditionalInferenceSpecifications"}
         package["InferenceSpecification"] = spec
         containers = spec["Containers"]
         if any(container.get("ProductId") or container.get("AdditionalS3DataSource") for container in containers):
             raise AwsError(f"Recipe '{recipe_name}' requires a registered SageMaker model package for deployment")
-        supported = spec.get("SupportedRealtimeInferenceInstanceTypes", [])
+        supported = option.specification.get("SupportedRealtimeInferenceInstanceTypes", [])
         if instance_type is None:
             if not supported:
                 raise AwsError(f"Recipe '{recipe_name}' has no instance type list. Specify --instance-type")
-            instance_type = supported[0]
+            instance_type = recipe_metadata.get("instance", {}).get("type") or supported[0]
         if supported and instance_type not in supported:
             raise AwsError(f"Recipe '{recipe_name}' supports these real-time instances: {', '.join(supported)}")
         for container in containers:
@@ -286,6 +292,7 @@ def deployment_plan(
                 env.setdefault("MODEL_ID", model_id)
         env.setdefault("HF_HOME", "/tmp")
         package = default_package(name, model_id, image, instance_type, env)
+    deployment = recipe_metadata.get("deployment", {})
     return DeploymentPlan(
         model_id,
         name,
@@ -297,10 +304,13 @@ def deployment_plan(
         instance_type,
         count,
         parallel,
-        max(item.get("startupTimeoutSeconds", 900), engine_ready_timeout),
+        deployment.get("startup_health_check_timeout_s")
+        or max(item.get("startupTimeoutSeconds", 900), engine_ready_timeout),
+        deployment.get("inference_ami_version"),
         package,
         source,
         recipe_name,
+        recipe_metadata,
         list(options),
         use_hf_token,
         get_schema_samples(task, model_id),

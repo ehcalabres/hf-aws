@@ -106,6 +106,16 @@ Either URI can include a directory prefix. Store a ModelPackage at
 `AdditionalInferenceSpecifications` defines alternatives using each entry's
 `Name` as its selector.
 
+For datasets with `recipes.jsonl`, the CLI uses the index for browsing and
+selection. The index supplies the preferred instance, context length, measured
+capabilities, and deployment settings. `--inspect` shows benchmark metrics when
+available. JSON previews also include the CloudFormation template URL.
+Deployment and inspection load the selected ModelPackage from the same dataset
+revision as the index. Datasets without an index and Hub buckets use package
+file discovery.
+`--recipe` accepts the indexed recipe name as well as the primary selectors
+shown by `--list-recipes`.
+
 For larger catalogs, store consecutive `<model-id>-part-1.json`,
 `<model-id>-part-2.json`, and so on. The CLI groups the parts under a single
 model. Part 1 supplies `primary`, and subsequent primaries are selectable as
@@ -124,8 +134,9 @@ newer Hugging Face vLLM tags, it can use the same AWS-owned registry account
 in both regions. Custom ECR images and S3 artifacts referenced by the recipe
 need to be in the deployment region.
 
-For an optimized recipe, the first `SupportedRealtimeInferenceInstanceTypes`
-entry is the default. With `--instance-type`, the CLI uses the primary recipe
+For an indexed recipe, the catalog's preferred instance is the default. For
+legacy packages, the CLI defaults to the first supported real-time instance.
+With `--instance-type`, the CLI uses the primary recipe
 if compatible or chooses the sole alternative that lists that type. When
 multiple alternatives match, select one with `--recipe`. `--instance-type` is
 required for a selected recipe that omits the list. `--tensor-parallel-size`

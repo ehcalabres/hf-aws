@@ -252,7 +252,9 @@ def apply_plan(plan: dict, *, token: str | None = None) -> dict:
             "ContainerStartupHealthCheckTimeoutInSeconds": plan["startup_timeout_seconds"],
         }
         family = plan["instance_type"].split(".")[1]
-        if family in CUDA_13_FAMILIES and any(
+        if ami := plan.get("inference_ami_version"):
+            variant["InferenceAmiVersion"] = ami
+        elif family in CUDA_13_FAMILIES and any(
             "cu130" in container["Image"].rpartition(":")[2].split("-")
             for container in plan["model_package"]["InferenceSpecification"]["Containers"]
         ):
