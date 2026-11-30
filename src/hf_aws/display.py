@@ -1,5 +1,6 @@
 """Rich terminal output for SageMaker planning and endpoint commands."""
 
+import json
 import shlex
 from collections.abc import Iterable
 from contextlib import nullcontext
@@ -67,12 +68,14 @@ def table(
     *,
     numeric: tuple[str, ...] = (),
     empty: str = "No results.",
+    collapse_padding: bool = False,
 ) -> None:
     result = Table(
         title=Text(title, style="bold") if title else None,
         title_justify="left",
         box=box.SIMPLE_HEAD,
         header_style="bold",
+        collapse_padding=collapse_padding,
     )
     for index, header in enumerate(headers):
         result.add_column(header, style="cyan" if index == 0 else "", justify="right" if header in numeric else "left")
@@ -104,6 +107,113 @@ def listing(
         numeric=numeric,
         empty=empty,
     )
+
+
+def recipe(data: dict) -> None:
+    console = terminal()
+    source = "Generated default" if data["recipe_source"] == "default" else data["recipe_source"]
+    title = f"{data['recipe_name']} · {source}" if data["recipe_name"] else source
+    console.print(Text(title, style="bold"))
+    console.print(
+        fields(
+            [
+                ("Role", value(data["role"] or "Resolved at deployment")),
+                ("Instance", value(data["instance_type"])),
+            ]
+        )
+    )
+    for index, container in enumerate(data["containers"], 1):
+        if len(data["containers"]) > 1:
+            console.print(Text(f"Container {index}", style="bold"))
+        console.print(Text.assemble(("Image URI", "bold"), "    ", container["image_uri"]), soft_wrap=True)
+        env = "\n".join(
+            f"{key}={json.dumps(item, ensure_ascii=False)}" for key, item in container["environment"].items()
+        )
+        console.print(fields([("Environment", Text(env, overflow="fold") if env else value(None))]))
+    metadata = data.get("recipe_metadata", {})
+    if "metrics" in metadata:
+        recipe_benchmarks(console, metadata)
+    if len(data["available_recipes"]) > 1:
+        console.print("Use --list-recipes to compare the available recipes.", style="dim")
+
+
+def recipe_benchmarks(console: Console, metadata: dict) -> None:
+    measured = metadata.get("measured") or {}
+    title = ["Benchmarks"]
+    title.extend(str(measured[key]) for key in ("region", "date") if measured.get(key))
+    if (maximum := measured.get("max_concurrency")) is not None:
+        title.append(f"Max concurrency {maximum}")
+
+    def metric(item: Any, digits: int) -> Text:
+        return value(f"{item:,.{digits}f}" if isinstance(item, (int, float)) else None)
+
+    headers = ("Suite", "Concurrency", "Out tok/s", "Req/s", "TTFT ms", "TPOT ms", "$/1M out")
+    table(
+        console,
+        " · ".join(title),
+        headers,
+        (
+            (
+                Text(row.get("suite") or "—", overflow="fold"),
+                value(row.get("concurrency")),
+                metric(row.get("output_throughput"), 1),
+                metric(row.get("request_throughput"), 3),
+                metric(row.get("median_ttft_ms"), 1),
+                metric(row.get("median_tpot_ms"), 1),
+                metric(row.get("cost_per_million_output_tokens_usd"), 2),
+            )
+            for row in metadata["metrics"] or []
+        ),
+        numeric=headers[1:],
+        empty="No benchmark results available.",
+        collapse_padding=True,
+    )
+
+
+def model_recipes(model_id: str, source: str, rows: list[dict]) -> None:
+    console = terminal()
+    has_capabilities = any("capabilities" in row.get("recipe_metadata", {}) for row in rows)
+
+    def details(row: dict) -> tuple[Text, ...]:
+        metadata = row.get("recipe_metadata", {})
+        preferred = metadata.get("instance", {}).get("type")
+        instances = row["instances"]
+        if preferred and len(instances) > 1:
+            types = f"{preferred} (+{len(instances) - 1} more)"
+        else:
+            types = ", ".join(instances)
+        features = row["features"]
+        if has_capabilities:
+            features = [
+                key.replace("_", " ").capitalize()
+                for key, passed in metadata.get("capabilities", {}).items()
+                if passed is True
+            ]
+        name = f"{row['name']} (default)" if row["primary"] else row["name"]
+        return (
+            Text(name, overflow="fold"),
+            value(types or None),
+            value(row["context_tokens"]),
+            value(", ".join(features) or None),
+        )
+
+    table(
+        console,
+        f"SageMaker recipes for {model_id} · {source}",
+        ("Recipe", "Instance types", "Context", "Capabilities" if has_capabilities else "Features"),
+        (details(row) for row in rows),
+        numeric=("Context",),
+        empty=f"No optimized recipes found for {model_id}. Deployment will use generated settings.",
+    )
+    if len(rows) > 1:
+        console.print(Text(f"Preview an option with hf aws deploy {model_id} --recipe NAME --inspect", style="dim"))
+
+
+def using_recipe(name: str | None, available: list[str]) -> None:
+    message = f"Using SageMaker recipe {name}." if name else "Using generated deployment settings."
+    if len(available) > 1:
+        message += " Use --list-recipes to see alternatives."
+    terminal(stderr=True).print(Text(message, style="dim"))
 
 
 def accelerator(row: dict) -> str:

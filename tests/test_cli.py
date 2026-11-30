@@ -3,8 +3,9 @@ import sys
 from unittest.mock import Mock
 
 import pytest
+from huggingface_hub.errors import OfflineModeIsEnabled, RemoteEntryNotFoundError
 
-from hf_aws import cli, planning
+from hf_aws import cli, planning, recipes
 from hf_aws._serve import deployment_environment
 from hf_aws.hf_mem import GpuFit, HfMemEstimate
 
@@ -12,6 +13,20 @@ from hf_aws.hf_mem import GpuFit, HfMemEstimate
 def invoke(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv", ["hf-aws", *args])
     return cli.main()
+
+
+@pytest.fixture(autouse=True)
+def offline_recipe_source(monkeypatch):
+    monkeypatch.delenv("HF_AWS_RECIPE_SOURCE", raising=False)
+    monkeypatch.setattr(recipes, "hf_hub_download", Mock(side_effect=OfflineModeIsEnabled("Offline test")))
+
+
+def mock_recipe_index(monkeypatch, tmp_path, *rows):
+    path = tmp_path / "recipes.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    download = Mock(return_value=path)
+    monkeypatch.setattr(recipes, "hf_hub_download", download)
+    return download
 
 
 def test_catalog_projected_cost(monkeypatch, capsys):
@@ -61,6 +76,8 @@ def test_export_and_dry_run_match_and_exclude_credentials(monkeypatch, capsys, t
     assert plan["environment"]["SM_VLLM_TENSOR_PARALLEL_SIZE"] == "4"
     assert plan["environment"]["MODE"] == "override"
     assert plan["secret_environment"] == ["API_KEY"]
+    assert plan["model_package"]["InferenceSpecification"]["Containers"][0]["Environment"] == plan["environment"]
+    assert plan["recipe_source"] == "default"
     assert plan["use_hf_token"] is True
     assert plan["wait"] is False
     assert plan["region"] == "eu-west-1"
@@ -68,6 +85,334 @@ def test_export_and_dry_run_match_and_exclude_credentials(monkeypatch, capsys, t
     monkeypatch.setenv("API_KEY", "replace-at-execution")
     assert scope["deployment_environment"](plan, "new-token") == deployment_environment(plan, "new-token")
     aws.assert_not_called()
+
+
+def test_deploy_loads_hub_recipe_and_exports_resolved_settings(monkeypatch, capsys, tmp_path):
+    model_id = "example/model"
+    source = "hf://datasets/example/recipes/configs"
+    filename = "configs/recipes.jsonl"
+    download = mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        {
+            "model_id": model_id,
+            "recipe": "default-context",
+            "primary": True,
+            "image": "123456789012.dkr.ecr.us-west-2.amazonaws.com/custom:1",
+            "instance_types": ["ml.g6.2xlarge"],
+            "environment": {"SM_VLLM_MODEL": model_id, "SM_VLLM_MAX_MODEL_LEN": "1024", "API_KEY": "recipe-secret"},
+        },
+    )
+    monkeypatch.setenv("HF_AWS_RECIPE_SOURCE", source)
+    estimate = Mock(side_effect=AssertionError("recipes select their own hardware"))
+    monkeypatch.setattr(planning, "estimate", estimate)
+    options = (
+        "deploy",
+        model_id,
+        "--region",
+        "us-west-2",
+        "--name",
+        "recipe-test",
+        "--env",
+        "SM_VLLM_MAX_MODEL_LEN=2048",
+    )
+    assert invoke(monkeypatch, *options, "--dry-run") == 0
+    preview = capsys.readouterr().out
+    assert "recipe-secret" not in preview
+    plan = json.loads(preview)
+    assert plan["recipe_source"] == f"{source}/recipes.jsonl"
+    assert plan["instance_type"] == "ml.g6.2xlarge"
+    assert plan["environment"]["SM_VLLM_MAX_MODEL_LEN"] == "2048"
+    assert invoke(monkeypatch, *options, "--print-code") == 0
+    script = capsys.readouterr().out
+    assert "recipe-secret" not in script
+    scope = {"__name__": "generated"}
+    exec(compile(script, "deploy.py", "exec"), scope)
+    assert scope["PLAN"] == plan
+    assert download.call_count == 2
+    download.assert_called_with("example/recipes", filename, repo_type="dataset", token=None)
+    estimate.assert_not_called()
+
+
+def test_missing_model_uses_generated_defaults_and_missing_explicit_index_fails(monkeypatch, capsys, tmp_path):
+    download = mock_recipe_index(monkeypatch, tmp_path)
+    options = (
+        "deploy",
+        "deepseek-ai/DeepSeek-V3.2",
+        "--name",
+        "fallback-preview",
+        "--region",
+        "us-west-2",
+        "--instance-type",
+        "ml.p5e.48xlarge",
+        "--env",
+        "HF_TASK=text-generation",
+        "--dry-run",
+        "--json",
+    )
+    assert invoke(monkeypatch, *options) == 0
+    default = json.loads(capsys.readouterr().out)
+    assert default["recipe_source"] == "default"
+    assert default["model_package"]["ModelPackageName"] == "fallback-preview"
+    download.assert_called_once_with("hf-rev/sagemaker-recipes", "recipes.jsonl", repo_type="dataset", token=None)
+
+    source = ("--recipe-source", "hf://datasets/example/recipes")
+    assert invoke(monkeypatch, *options, *source) == 0
+    assert json.loads(capsys.readouterr().out) == default
+
+    response = Mock(status_code=404, headers={}, text="", request=None)
+    download.side_effect = RemoteEntryNotFoundError("Index missing", response=response)
+    download.reset_mock()
+    assert invoke(monkeypatch, *options, *source) == 1
+    assert "No recipes.jsonl found" in json.loads(capsys.readouterr().err)["error"]
+    download.assert_called_once_with("example/recipes", "recipes.jsonl", repo_type="dataset", token=None)
+
+    mock_recipe_index(monkeypatch, tmp_path, {})
+    assert invoke(monkeypatch, *options, *source) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "Invalid recipe index record" in json.loads(result.err)["error"]
+
+
+def test_recipe_list_reads_model_counts_from_prefixed_index(monkeypatch, capsys, tmp_path):
+    recipe = {
+        "recipe": "catalog-id",
+        "primary": True,
+        "image": "123456789012.dkr.ecr.us-west-2.amazonaws.com/custom:1",
+        "instance_types": ["ml.g6.2xlarge"],
+        "environment": {},
+    }
+    download = mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        {**recipe, "model_id": "org/z-model"},
+        {**recipe, "model_id": "org/a-model"},
+        {**recipe, "model_id": "org/a-model", "recipe": "another-id", "primary": False},
+    )
+    monkeypatch.setattr(cli.boto3, "Session", Mock(side_effect=AssertionError("Listing needs no AWS session")))
+    assert (
+        invoke(monkeypatch, "recipes", "list", "--recipe-source", "hf://datasets/org/recipes/configs", "--json") == 0
+    )
+    assert json.loads(capsys.readouterr().out) == [
+        {"model_id": "org/a-model", "recipe_count": 2},
+        {"model_id": "org/z-model", "recipe_count": 1},
+    ]
+    download.assert_called_once_with("org/recipes", "configs/recipes.jsonl", repo_type="dataset", token=None)
+
+    mock_recipe_index(
+        monkeypatch, tmp_path, {**recipe, "model_id": "org/a-model"}, {**recipe, "model_id": "org/a-model"}
+    )
+    assert invoke(monkeypatch, "deploy", "--list-recipes", "--json") == 1
+    assert "Duplicate recipe ID 'catalog-id'" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_recipe_index_is_the_only_file_used_for_planning(monkeypatch, capsys, tmp_path):
+    model = "example/model"
+    image = "763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm@sha256:" + "a" * 64
+    env = {"SM_VLLM_MODEL": model, "API_KEY": "recipe-secret"}
+    record = {
+        "model_id": model,
+        "recipe": "long-context",
+        "package_name": "example-model",
+        "primary": True,
+        "image": image,
+        "environment": json.dumps(env),
+        "instance_types": ["ml.g6.2xlarge", "ml.g6.4xlarge"],
+        "instance": {"type": "ml.g6.4xlarge"},
+        "context_length": 4096,
+        "deployment": {
+            "inference_ami_version": "al2-ami-sagemaker-inference-gpu-3-1",
+            "startup_health_check_timeout_s": 1200,
+        },
+        "capabilities": {"chat": True, "vision": False},
+        "measured": {"region": "us-east-2", "date": "2026-11-28", "max_concurrency": 64},
+        "metrics": [
+            {
+                "suite": "single-request",
+                "concurrency": 1,
+                "output_throughput": 18.482,
+                "request_throughput": 0.009,
+                "median_ttft_ms": 274.016,
+                "median_tpot_ms": 54.011,
+                "cost_per_million_output_tokens_usd": 63.182,
+            },
+            {"suite": "concurrency", "concurrency": 64, "output_throughput": 369.386},
+        ],
+        "cloudformation_template_url": "https://example.invalid/template.json",
+    }
+    fetched = mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        {**record, "file": f"{model}-part-2.json", "recipe": "short-context"},
+        {**record, "file": f"{model}-part-1.json"},
+    )
+    assert invoke(monkeypatch, "deploy", "--list-recipes", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == [{"model_id": model, "recipe_count": 2}]
+    assert invoke(monkeypatch, "deploy", model, "--list-recipes", "--json") == 0
+    listing = capsys.readouterr().out
+    rows = json.loads(listing)
+    assert [row["name"] for row in rows] == ["short-context", "long-context"]
+    assert [row["primary"] for row in rows] == [True, False]
+    assert rows[1]["context_tokens"] == 4096
+    assert rows[1]["recipe_metadata"]["metrics"] == record["metrics"]
+    assert "recipe-secret" not in listing
+    assert fetched.call_count == 2
+
+    command = ("deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--name", "index-preview")
+    assert invoke(monkeypatch, *command, "--dry-run") == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert fetched.call_count == 3
+    assert plan["recipe_name"] == "long-context"
+    assert plan["available_recipes"] == ["short-context", "long-context"]
+    assert plan["instance_type"] == "ml.g6.4xlarge"
+    assert plan["startup_timeout_seconds"] == 1200
+    assert plan["inference_ami_version"] == record["deployment"]["inference_ami_version"]
+    assert plan["recipe_source"] == "hf://datasets/hf-rev/sagemaker-recipes/recipes.jsonl"
+    assert plan["recipe_metadata"].keys().isdisjoint({"file", "package_name"})
+    assert plan["model_package"]["ModelPackageName"] == "index-preview"
+    container = plan["model_package"]["InferenceSpecification"]["Containers"][0]
+    assert container["Image"] == image.replace("us-west-2", "us-east-1")
+    assert container["Environment"] == {"SM_VLLM_MODEL": model, "SM_VLLM_HOST": "0.0.0.0"}
+
+    assert invoke(monkeypatch, *command, "--print-code") == 0
+    scope = {"__name__": "generated"}
+    exec(compile(capsys.readouterr().out, "deploy.py", "exec"), scope)
+    assert scope["PLAN"] == plan
+
+    monkeypatch.setenv("COLUMNS", "80")
+    assert invoke(monkeypatch, "deploy", model, "--recipe", "primary-part-2", "--region", "us-east-1", "--json") == 1
+    assert "Unknown recipe 'primary-part-2'" in json.loads(capsys.readouterr().err)["error"]
+    options = ("deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--inspect")
+    assert invoke(monkeypatch, *options) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("long-context · ")
+    assert fetched.call_count == 6
+    fetched.assert_called_with("hf-rev/sagemaker-recipes", "recipes.jsonl", repo_type="dataset", token=None)
+    benchmarks = output.partition("Benchmarks")[2]
+    for detail in (
+        "us-east-2",
+        "2026-11-28",
+        "Max concurrency 64",
+        "single-request",
+        "18.5",
+        "0.009",
+        "274.0",
+        "54.0",
+        "63.18",
+        "369.4",
+    ):
+        assert detail in benchmarks
+
+
+def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypatch, capsys, tmp_path):
+    config = tmp_path / "aws-config"
+    config.write_text("[profile recipe-test]\nregion = eu-south-1\n", encoding="utf-8")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    model_id = "example/model"
+    image_path = "huggingface-vllm:0.17.0-transformers4.57.5-gpu-py312-cu129-ubuntu22.04"
+    record = {
+        "model_id": model_id,
+        "recipe": "session-test",
+        "primary": True,
+        "image": f"763104351884.dkr.ecr.us-west-2.amazonaws.com/{image_path}",
+        "instance_types": ["ml.p5e.48xlarge"],
+        "environment": {"SM_VLLM_MODEL": model_id, "SM_VLLM_TENSOR_PARALLEL_SIZE": "8", "API_KEY": "recipe-secret"},
+    }
+    download = mock_recipe_index(monkeypatch, tmp_path, record)
+    settings = ("--profile", "recipe-test", "--role-name", "SageMakerExecutionRole", "--env", "MODE=preview")
+    options = ("deploy", model_id, "--name", "recipe-preview", *settings)
+    assert invoke(monkeypatch, *options, "--dry-run") == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["region"] == "eu-south-1"
+    assert plan["recipe_source"] == "hf://datasets/hf-rev/sagemaker-recipes/recipes.jsonl"
+    download.assert_called_once_with("hf-rev/sagemaker-recipes", "recipes.jsonl", repo_type="dataset", token=None)
+    container = plan["model_package"]["InferenceSpecification"]["Containers"][0]
+    assert container["Image"] == f"692866216735.dkr.ecr.eu-south-1.amazonaws.com/{image_path}"
+    assert container["Environment"]["SM_VLLM_TENSOR_PARALLEL_SIZE"] == "8"
+
+    assert invoke(monkeypatch, "recipes", "inspect", model_id, *settings, "--json") == 0
+    inspect = capsys.readouterr().out
+    assert "recipe-secret" not in inspect
+    assert json.loads(inspect) == {
+        "recipe_source": plan["recipe_source"],
+        "recipe_name": "session-test",
+        "available_recipes": ["session-test"],
+        "recipe_metadata": {"recipe": "session-test"},
+        "role": "SageMakerExecutionRole",
+        "instance_type": "ml.p5e.48xlarge",
+        "containers": [
+            {"image_uri": container["Image"], "environment": {**container["Environment"], "API_KEY": "[redacted]"}}
+        ],
+    }
+    monkeypatch.setenv("COLUMNS", "72")
+    assert invoke(monkeypatch, "recipes", "inspect", model_id, *settings) == 0
+    output = capsys.readouterr().out
+    assert container["Image"] in output
+    assert "recipe-secret" not in output
+
+    assert invoke(monkeypatch, *options, "--print-code") == 0
+    scope = {"__name__": "generated"}
+    exec(compile(capsys.readouterr().out, "deploy.py", "exec"), scope)
+    assert scope["PLAN"] == plan
+
+    assert invoke(monkeypatch, *options, "--region", "us-west-2", "--dry-run") == 0
+    override = json.loads(capsys.readouterr().out)
+    assert override["region"] == "us-west-2"
+    assert override["model_package"]["InferenceSpecification"]["Containers"][0]["Image"] == (
+        f"763104351884.dkr.ecr.us-west-2.amazonaws.com/{image_path}"
+    )
+
+
+def test_deploy_lists_and_selects_named_recipes(monkeypatch, capsys, tmp_path):
+    model_id = "example/model"
+    image = "123456789012.dkr.ecr.us-west-2.amazonaws.com/custom:1"
+    rows = [
+        {
+            "model_id": model_id,
+            "recipe": name,
+            "primary": name == "standard",
+            "instance_types": [instance],
+            "image": image,
+            "environment": {
+                "SM_VLLM_MODEL": model_id,
+                "SM_VLLM_MAX_MODEL_LEN": context,
+                "SM_VLLM_ENABLE_EXPERT_PARALLEL": "true",
+            },
+        }
+        for name, instance, context in (
+            ("expert", "ml.g6.2xlarge", "4096"),
+            ("standard", "ml.g6.2xlarge", "1024"),
+            ("medium", "ml.g5.12xlarge", "8192"),
+            ("long", "ml.g5.12xlarge", "16384"),
+            ("largest", "ml.p5en.48xlarge", "65536"),
+        )
+    ]
+    mock_recipe_index(monkeypatch, tmp_path, *rows)
+    options = ("deploy", model_id, "--region", "us-west-2")
+    with monkeypatch.context() as listing:
+        listing.setattr(cli.boto3, "Session", Mock(side_effect=AssertionError("Listing needs no AWS session")))
+        assert invoke(listing, *options, "--list-recipes", "--json") == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in rows] == ["expert", "standard", "medium", "long", "largest"]
+    assert [row["name"] for row in rows if row["primary"]] == ["standard"]
+    assert rows[0]["context_tokens"] == "4096"
+    assert rows[0]["features"] == ["Expert parallel"]
+
+    assert invoke(monkeypatch, *options, "--inspect", "--json", "--instance-type", "ml.g6.2xlarge") == 0
+    assert json.loads(capsys.readouterr().out)["recipe_name"] == "standard"
+    assert invoke(monkeypatch, *options, "--inspect", "--json", "--instance-type", "ml.p5en.48xlarge") == 0
+    assert json.loads(capsys.readouterr().out)["recipe_name"] == "largest"
+    assert invoke(monkeypatch, *options, "--inspect", "--json", "--instance-type", "ml.g5.12xlarge") == 1
+    assert "Multiple recipes match" in json.loads(capsys.readouterr().err)["error"]
+
+    assert invoke(monkeypatch, *options, "--recipe", "expert", "--dry-run") == 0
+    selected = json.loads(capsys.readouterr().out)
+    spec = selected["model_package"]["InferenceSpecification"]
+    assert selected["recipe_name"] == "expert"
+    assert spec["Containers"][0]["Environment"]["SM_VLLM_MAX_MODEL_LEN"] == "4096"
+    assert "Name" not in spec
+    assert "AdditionalInferenceSpecifications" not in selected["model_package"]
 
 
 def test_json_errors_are_on_stderr(monkeypatch, capsys):
