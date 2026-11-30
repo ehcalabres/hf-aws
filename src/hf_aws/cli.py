@@ -22,9 +22,11 @@ from hf_aws.deploy_code import deployment_code
 from hf_aws.deployments import Deployments, quotas
 from hf_aws.environment import load_environment
 from hf_aws.errors import AwsError, redact
+from hf_aws.harnesses import HARNESSES, launch
 from hf_aws.hf_mem import EstimateOptions
 from hf_aws.planning import DeploymentPlan, deployment_plan, estimate, hub_token, load_catalog, projection
 from hf_aws.recipes import DEFAULT_RECIPE_SOURCE, list_recipes, load_recipes, select_recipe
+from hf_aws.skills import install_skill
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -79,9 +81,19 @@ def log_tail(value: str) -> int:
 
 
 class ArgumentParser(argparse.ArgumentParser):
+    forward_harness_args = False
+
     def __init__(self, *args, **kwargs):
         kwargs.setdefault("formatter_class", RichHelpFormatter)
         super().__init__(*args, **kwargs)
+
+    def parse_known_args(self, args=None, namespace=None):
+        if self.forward_harness_args and args is not None and "--" in args:
+            separator = args.index("--")
+            parsed, remaining = super().parse_known_args(args[:separator], namespace)
+            parsed.harness_args = args[separator + 1 :]
+            return parsed, remaining
+        return super().parse_known_args(args, namespace)
 
     def error(self, message: str) -> None:
         print_error(message, output_format(sys.argv[1:]), code=2)
@@ -147,7 +159,7 @@ def parser() -> argparse.ArgumentParser:
     shared_options(root)
     commands = root.add_subparsers(prog=root.prog, dest="command", required=True, title="Commands", metavar="")
 
-    def command(name: str, description: str) -> argparse.ArgumentParser:
+    def command(name: str, description: str) -> ArgumentParser:
         child = commands.add_parser(name, help=description, description=description)
         shared_options(child)
         return child
@@ -255,6 +267,27 @@ def parser() -> argparse.ArgumentParser:
     invoke.add_argument("--model", help="Served model name for vLLM")
     invoke.add_argument("--max-tokens", type=positive, default=100)
     invoke.add_argument("--variant", help="Target one production variant")
+
+    skills = command("skills", "Manage the bundled hf-aws agent skill.")
+    skill_actions = skills.add_subparsers(dest="action", required=True, metavar="COMMAND")
+    install = skill_actions.add_parser("install", help="Install the skill for agents in the current project.")
+    shared_options(install)
+    install.add_argument(
+        "--global", dest="user_scope", action="store_true", help="Install to ~/.agents/skills instead"
+    )
+    install.add_argument("--force", action="store_true", help="Replace an existing modified copy")
+
+    for harness in HARNESSES:
+        child = command(harness, f"Launch {harness} with a SageMaker endpoint.")
+        child.forward_harness_args = True
+        child.usage = "%(prog)s [OPTIONS] ENDPOINT [-- HARNESS_ARGS...]"
+        child.set_defaults(harness_args=[])
+        child.add_argument("name", metavar="ENDPOINT", help="InService SageMaker endpoint name")
+        child.add_argument("--model", help="Override the model ID sent to SageMaker")
+        child.add_argument(
+            "--context-window", type=positive, metavar="TOKENS", help="Override the model context limit"
+        )
+        child.add_argument("--max-tokens", type=positive, metavar="TOKENS", help="Override the output token limit")
     return root
 
 
@@ -544,13 +577,16 @@ def run_deployments(args: argparse.Namespace, session: boto3.Session) -> None:
         emit(args, result)
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace) -> int | None:
     if args.command == "models":
         run_models(args)
     elif args.command in {"estimate", "instances"}:
         catalog_output(args)
     elif args.command == "recipes" and args.action == "list":
         run_recipe_list(args)
+    elif args.command == "skills":
+        path = install_skill(user_scope=args.user_scope, force=args.force)
+        emit(args, {"path": str(path)} if args.output == "json" else f"hf-aws skill available at {path}")
     elif args.command == "deploy" and args.list_recipes:
         if args.model_id:
             run_model_recipe_list(args)
@@ -578,8 +614,19 @@ def run(args: argparse.Namespace) -> None:
                 empty=f"No matching endpoint quota found in {session.region_name}.",
                 numeric=("Quota",),
             )
+        elif args.command in HARNESSES:
+            return launch(
+                session,
+                args.command,
+                args.name,
+                args.harness_args,
+                model=args.model,
+                context_window=args.context_window,
+                max_tokens=args.max_tokens,
+            )
         else:
             run_deployments(args, session)
+    return None
 
 
 def output_format(argv: list[str]) -> str:
@@ -614,11 +661,10 @@ def main() -> int:
     if args.command == "deploy" and not (args.model_id or args.list_recipes):
         root.error("deploy requires MODEL_ID unless --list-recipes is used")
     try:
-        run(args)
+        return run(args) or 0
     except (AwsError, BotoCoreError, ClientError, HfHubHTTPError, OSError, RuntimeError, ValueError) as error:
         print_error(redact(str(error), getattr(args, "token", None), os.environ.get("HF_TOKEN")), args.output)
         return 1
     except KeyboardInterrupt:
         print_error("Interrupted", args.output, code=130)
         return 130
-    return 0
