@@ -27,7 +27,7 @@ from hf_aws.errors import AwsError, redact
 from hf_aws.harnesses import HARNESSES, launch
 from hf_aws.hf_mem import EstimateOptions
 from hf_aws.planning import DeploymentPlan, deployment_plan, estimate, hub_token, load_catalog, projection
-from hf_aws.recipes import DEFAULT_RECIPE_SOURCE, list_recipes, load_recipes, select_recipe
+from hf_aws.recipes import DEFAULT_RECIPE_SOURCE, RecipeOption, load_recipes, read_recipe_catalog, select_recipe
 from hf_aws.skills import install_skill
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -214,10 +214,10 @@ def parser() -> argparse.ArgumentParser:
     recipe_actions = recipes.add_subparsers(
         prog=recipes.prog, dest="action", required=True, title="Commands", metavar=""
     )
-    recipe_list = recipe_actions.add_parser("list", help="List models in the Hub recipe catalog.")
+    recipe_list = recipe_actions.add_parser("list", help="Browse the catalog or list recipes for one model.")
     shared_options(recipe_list)
     recipe_source_option(recipe_list)
-    recipe_list.add_argument("--model-id", metavar="MODEL_ID", help="Show only this exact Hub model ID")
+    recipe_list.add_argument("--model-id", metavar="MODEL_ID", help="List recipes for this exact Hub model ID")
     recipe_list.add_argument("--token", help="Hugging Face token for the recipe source")
 
     quota = command("quota", "Show applied AWS quotas for real-time SageMaker endpoint instances.")
@@ -430,21 +430,23 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session, *, telemetry: C
         emit_endpoint(args, "SageMaker deployment", result)
 
 
-def run_recipe_list(args: argparse.Namespace, *, model_id: str | None = None) -> None:
+def run_recipe_list(args: argparse.Namespace) -> None:
     source = configured_recipe_source(args) or DEFAULT_RECIPE_SOURCE
-    rows = list_recipes(source, args.token)
-    if model_id is not None:
-        rows = [row for row in rows if row["model_id"] == model_id]
+    catalog = read_recipe_catalog(source, args.token)
+    if args.model_id is not None:
+        emit_model_recipes(args, source, catalog.get(args.model_id, {}))
+        return
+    rows = [{"model_id": model_id, "recipe_count": len(options)} for model_id, options in sorted(catalog.items())]
     emit_listing(
         args,
         f"SageMaker recipes · {source}",
         {"model_id": "Model", "recipe_count": "Recipes"},
         rows,
-        empty=f"No recipes found for {model_id} in {source}." if model_id else f"No recipes found in {source}.",
+        empty=f"No recipes found in {source}.",
         numeric=("Recipes",),
     )
     if args.output != "json":
-        command = f"hf aws deploy {model_id if rows and model_id else 'MODEL_ID'} --list-recipes"
+        command = "hf aws deploy MODEL_ID --list-recipes"
         if args.recipe_source:
             command += f" --recipe-source {shlex.quote(args.recipe_source)}"
         display.terminal().print(Text(f"List and inspect a model's recipes\n  {command}", style="dim"))
@@ -460,6 +462,10 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
         args.token or environment.get("HF_TOKEN"),
         use_default_source=True,
     )
+    emit_model_recipes(args, source or DEFAULT_RECIPE_SOURCE, options)
+
+
+def emit_model_recipes(args: argparse.Namespace, source: str, options: dict[str, RecipeOption]) -> None:
     rows = []
     default = select_recipe(options, None, None, args.model_id) if options else None
     for name, option in options.items():
@@ -487,7 +493,7 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
     if args.output == "json":
         emit(args, rows)
     else:
-        display.model_recipes(args.model_id, source or DEFAULT_RECIPE_SOURCE, rows)
+        display.model_recipes(args.model_id, source, rows)
 
 
 def emit_recipe_inspection(args: argparse.Namespace, plan: DeploymentPlan) -> None:
@@ -577,7 +583,7 @@ def run(args: argparse.Namespace, *, telemetry: CommandTelemetry | None = None) 
     elif args.command in {"estimate", "instances"}:
         catalog_output(args)
     elif args.command == "recipes":
-        run_recipe_list(args, model_id=args.model_id)
+        run_recipe_list(args)
     elif args.command == "skills":
         path = install_skill(user_scope=args.user_scope, force=args.force)
         emit(args, {"path": str(path)} if args.output == "json" else f"hf-aws skill available at {path}")
