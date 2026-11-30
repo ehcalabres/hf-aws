@@ -13,11 +13,15 @@ hf aws --help
 
 Use AWS credentials from your shell or pass `--profile NAME`. Replace `SageMakerExecutionRole` with your SageMaker execution role name.
 
+Sign in with a Hub account that can read the recipe catalog. The example recipe uses an `ml.p5.48xlarge` instance in `us-west-2`. [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes)
+
 ```bash
-hf aws deploy openai-community/gpt2 \
-  --name gpt2-demo \
-  --region us-east-1 \
-  --instance-type ml.g6.2xlarge \
+hf auth login
+
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
+  --name deepseek-v4-flash-demo \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --role-name SageMakerExecutionRole \
   --dry-run
 ```
@@ -25,22 +29,22 @@ hf aws deploy openai-community/gpt2 \
 Deploy when the plan looks right. The command waits for the endpoint to reach `InService`.
 
 ```bash
-hf aws deploy openai-community/gpt2 \
-  --name gpt2-demo \
-  --region us-east-1 \
-  --instance-type ml.g6.2xlarge \
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
+  --name deepseek-v4-flash-demo \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --role-name SageMakerExecutionRole
 
-hf aws deployments invoke gpt2-demo \
-  --region us-east-1 \
+hf aws deployments invoke deepseek-v4-flash-demo \
+  --region us-west-2 \
   --input "Hello world"
 ```
 
 Delete the endpoint when you're done to stop serving compute charges.
 
 ```bash
-hf aws deployments delete gpt2-demo \
-  --region us-east-1 \
+hf aws deployments delete deepseek-v4-flash-demo \
+  --region us-west-2 \
   --wait
 ```
 
@@ -66,22 +70,22 @@ hf auth login
 ## Find a model and size its endpoint
 
 ```bash
-hf aws models list --search gpt2
-hf aws models openai-community/gpt2
+hf aws models list --search DeepSeek-V4-Flash-0731
+hf aws models deepseek-ai/DeepSeek-V4-Flash-0731
 hf aws instances
 
-hf aws instances ml.g6.2xlarge \
+hf aws instances ml.p5.48xlarge \
   --instances 2 \
   --hours 24
 
-hf aws estimate openai-community/gpt2 \
-  --max-model-len 1024 \
+hf aws estimate deepseek-ai/DeepSeek-V4-Flash-0731 \
+  --max-model-len 4096 \
   --instances 2 \
   --hours 24
 
 hf aws quota \
-  --instance-type ml.g6.2xlarge \
-  --region us-east-1
+  --instance-type ml.p5.48xlarge \
+  --region us-west-2
 ```
 
 <details>
@@ -109,11 +113,12 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --list-recipes
 ```
 
-Preview the default recipe's role, hardware, container images, environment, and available benchmarks. Add `--recipe NAME` to preview another recipe from the list.
+Preview the quickstart recipe's role, hardware, container images, environment, and available benchmarks. Use another recipe ID from the list to preview that recipe.
 
 ```bash
 hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
-  --region us-east-1 \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --inspect
 ```
 
@@ -124,7 +129,8 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
 hf aws recipes list --recipe-source hf://datasets/ORG/DATASET
 
 hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
-  --region us-east-1 \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --inspect \
   --env-file serving.env \
   --env SM_VLLM_MAX_MODEL_LEN=4096
@@ -142,17 +148,17 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
 <summary>Preview and export a deployment</summary>
 
 ```bash
-hf aws deploy openai-community/gpt2 \
-  --name gpt2-demo \
-  --region us-east-1 \
-  --instance-type ml.g6.2xlarge \
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
+  --name deepseek-v4-flash-demo \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --role-name SageMakerExecutionRole \
   --dry-run
 
-hf aws deploy openai-community/gpt2 \
-  --name gpt2-demo \
-  --region us-east-1 \
-  --instance-type ml.g6.2xlarge \
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
+  --name deepseek-v4-flash-demo \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --role-name SageMakerExecutionRole \
   --print-code > deploy.py
 ```
@@ -166,16 +172,16 @@ The JSON plan includes the CloudFormation template URL when available. The Pytho
 ## Manage endpoints
 
 ```bash
-hf aws deployments list --region us-east-1
+hf aws deployments list --region us-west-2
 
-hf aws deployments status gpt2-demo \
-  --region us-east-1
+hf aws deployments status deepseek-v4-flash-demo \
+  --region us-west-2
 
-hf aws deployments describe gpt2-demo \
-  --region us-east-1
+hf aws deployments describe deepseek-v4-flash-demo \
+  --region us-west-2
 
-hf aws deployments logs gpt2-demo \
-  --region us-east-1 \
+hf aws deployments logs deepseek-v4-flash-demo \
+  --region us-west-2 \
   --tail 20
 ```
 
@@ -183,22 +189,22 @@ hf aws deployments logs gpt2-demo \
 <summary>Wait, send a custom payload, or scale</summary>
 
 ```bash
-hf aws deploy openai-community/gpt2 \
-  --name gpt2-demo \
-  --region us-east-1 \
-  --instance-type ml.g6.2xlarge \
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
+  --name deepseek-v4-flash-demo \
+  --region us-west-2 \
+  --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
   --role-name SageMakerExecutionRole \
   --no-wait
 
-hf aws deployments wait gpt2-demo \
-  --region us-east-1
+hf aws deployments wait deepseek-v4-flash-demo \
+  --region us-west-2
 
-hf aws deployments invoke gpt2-demo \
-  --region us-east-1 \
+hf aws deployments invoke deepseek-v4-flash-demo \
+  --region us-west-2 \
   --payload @request.json
 
-hf aws deployments scale gpt2-demo \
-  --region us-east-1 \
+hf aws deployments scale deepseek-v4-flash-demo \
+  --region us-west-2 \
   --instances 2
 ```
 
@@ -210,16 +216,16 @@ Use `--json` or `-o json` for automation. Errors go to stderr. Command help list
 
 ## Coding agents
 
-Replace `my-coder` with the name of an existing endpoint that serves a coding model with streaming OpenAI Chat Completions.
+Run these commands while the quickstart endpoint is `InService`.
 
 ```bash
-hf aws pi my-coder \
-  --region us-east-1 \
+hf aws pi deepseek-v4-flash-demo \
+  --region us-west-2 \
   -- \
   -p "Explain this repository"
 
-hf aws opencode my-coder \
-  --region us-east-1 \
+hf aws opencode deepseek-v4-flash-demo \
+  --region us-west-2 \
   -- \
   run \
   "Explain this repository"
