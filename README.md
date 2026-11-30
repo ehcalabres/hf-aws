@@ -11,18 +11,19 @@ hf extensions install ehcalabres/hf-aws
 hf aws --help
 ```
 
-Use AWS credentials from your shell or pass `--profile NAME`. Replace `SageMakerExecutionRole` with your SageMaker execution role name.
+Use AWS credentials from your shell or pass `--profile NAME`.
 
 Sign in with a Hub account that can read the recipe catalog. The example recipe uses an `ml.p5.48xlarge` instance in `us-west-2`. [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes)
 
 ```bash
 hf auth login
 
+# Replace YOUR_SAGEMAKER_EXECUTION_ROLE or omit --role-name to use the configured or discovered role.
 hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --name deepseek-v4-flash-demo \
   --region us-west-2 \
   --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
-  --role-name SageMakerExecutionRole \
+  --role-name YOUR_SAGEMAKER_EXECUTION_ROLE \
   --dry-run
 ```
 
@@ -33,7 +34,7 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --name deepseek-v4-flash-demo \
   --region us-west-2 \
   --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
-  --role-name SageMakerExecutionRole
+  --role-name YOUR_SAGEMAKER_EXECUTION_ROLE
 
 hf aws deployments invoke deepseek-v4-flash-demo \
   --region us-west-2 \
@@ -152,14 +153,14 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --name deepseek-v4-flash-demo \
   --region us-west-2 \
   --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
-  --role-name SageMakerExecutionRole \
+  --role-name YOUR_SAGEMAKER_EXECUTION_ROLE \
   --dry-run
 
 hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --name deepseek-v4-flash-demo \
   --region us-west-2 \
   --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
-  --role-name SageMakerExecutionRole \
+  --role-name YOUR_SAGEMAKER_EXECUTION_ROLE \
   --print-code > deploy.py
 ```
 
@@ -193,7 +194,7 @@ hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --name deepseek-v4-flash-demo \
   --region us-west-2 \
   --recipe p5-48xlarge-vllm-tp8-a1018c8c10 \
-  --role-name SageMakerExecutionRole \
+  --role-name YOUR_SAGEMAKER_EXECUTION_ROLE \
   --no-wait
 
 hf aws deployments wait deepseek-v4-flash-demo \
