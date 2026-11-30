@@ -14,28 +14,22 @@ hf aws --help
 Use AWS credentials from your shell or pass `--profile NAME`. Replace `SageMakerExecutionRole` with your SageMaker execution role name.
 
 ```bash
-export AWS_DEFAULT_REGION=us-east-1
-MODEL_ID=openai-community/gpt2
-ENDPOINT=gpt2-demo
-ROLE_NAME=SageMakerExecutionRole
-INSTANCE_TYPE=ml.g6.2xlarge
-
-hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
-  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --dry-run
+hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
+  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole --dry-run
 ```
 
 Deploy when the plan looks right. The command waits for the endpoint to reach `InService`.
 
 ```bash
-hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
-  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME"
-hf aws deployments invoke "$ENDPOINT" --input "Hello world"
+hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
+  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole
+hf aws deployments invoke gpt2-demo --region us-east-1 --input "Hello world"
 ```
 
 Delete the endpoint when you're done to stop serving compute charges.
 
 ```bash
-hf aws deployments delete "$ENDPOINT" --wait
+hf aws deployments delete gpt2-demo --region us-east-1 --wait
 ```
 
 <details>
@@ -65,7 +59,7 @@ hf aws models openai-community/gpt2
 hf aws instances
 hf aws instances ml.g6.2xlarge --instances 2 --hours 24
 hf aws estimate openai-community/gpt2 --max-model-len 1024 --instances 2 --hours 24
-hf aws quota --instance-type ml.g6.2xlarge
+hf aws quota --instance-type ml.g6.2xlarge --region us-east-1
 ```
 
 <details>
@@ -83,18 +77,16 @@ Sign in with read access to the [SageMaker recipe catalog](https://huggingface.c
 
 ```bash
 hf auth login
-RECIPE_MODEL=deepseek-ai/DeepSeek-V4-Flash-0731
 
 hf aws recipes list
-hf aws recipes list --model-id "$RECIPE_MODEL"
-hf aws deploy "$RECIPE_MODEL" --list-recipes
+hf aws recipes list --model-id deepseek-ai/DeepSeek-V4-Flash-0731
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --list-recipes
 ```
 
-Choose a recipe ID from the list to preview its role, hardware, container images, environment, and available benchmarks.
+Preview the default recipe's role, hardware, container images, environment, and available benchmarks. Add `--recipe NAME` to preview another recipe from the list.
 
 ```bash
-RECIPE=your-recipe-id
-hf aws deploy "$RECIPE_MODEL" --recipe "$RECIPE" --inspect
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --region us-east-1 --inspect
 ```
 
 <details>
@@ -102,7 +94,7 @@ hf aws deploy "$RECIPE_MODEL" --recipe "$RECIPE" --inspect
 
 ```bash
 hf aws recipes list --recipe-source hf://datasets/ORG/DATASET
-hf aws deploy "$RECIPE_MODEL" --recipe "$RECIPE" --inspect \
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --region us-east-1 --inspect \
   --env-file serving.env --env SM_VLLM_MAX_MODEL_LEN=4096
 ```
 
@@ -118,10 +110,10 @@ hf aws deploy "$RECIPE_MODEL" --recipe "$RECIPE" --inspect \
 <summary>Preview and export a deployment</summary>
 
 ```bash
-hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
-  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --dry-run
-hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
-  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --print-code > deploy.py
+hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
+  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole --dry-run
+hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
+  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole --print-code > deploy.py
 ```
 
 Both use the same ModelPackage as deployment and make no AWS service calls. For an offline preview of generated settings, pass an instance type and `--env HF_TASK=text-generation`.
@@ -133,24 +125,24 @@ The JSON plan includes the CloudFormation template URL when available. The Pytho
 ## Manage endpoints
 
 ```bash
-hf aws deployments list
-hf aws deployments status "$ENDPOINT"
-hf aws deployments describe "$ENDPOINT"
-hf aws deployments logs "$ENDPOINT" --tail 20
+hf aws deployments list --region us-east-1
+hf aws deployments status gpt2-demo --region us-east-1
+hf aws deployments describe gpt2-demo --region us-east-1
+hf aws deployments logs gpt2-demo --region us-east-1 --tail 20
 ```
 
 <details>
 <summary>Wait, send a custom payload, or scale</summary>
 
 ```bash
-hf aws deploy "$MODEL_ID" --name "$ENDPOINT" \
-  --instance-type "$INSTANCE_TYPE" --role-name "$ROLE_NAME" --no-wait
-hf aws deployments wait "$ENDPOINT"
-hf aws deployments invoke "$ENDPOINT" --payload @request.json
-hf aws deployments scale "$ENDPOINT" --instances 2
+hf aws deploy openai-community/gpt2 --name gpt2-demo --region us-east-1 \
+  --instance-type ml.g6.2xlarge --role-name SageMakerExecutionRole --no-wait
+hf aws deployments wait gpt2-demo --region us-east-1
+hf aws deployments invoke gpt2-demo --region us-east-1 --payload @request.json
+hf aws deployments scale gpt2-demo --region us-east-1 --instances 2
 ```
 
-Pass `--variant NAME` to scale an endpoint with several production variants. Use `--yes` for noninteractive deletion and `deployments wait --deleted "$ENDPOINT"` to track a deletion separately. Model records, endpoint configurations, logs, and S3 artifacts have their own lifecycles.
+Pass `--variant NAME` to scale an endpoint with several production variants. Use `--yes` for noninteractive deletion and `hf aws deployments wait gpt2-demo --region us-east-1 --deleted` to track a deletion separately. Model records, endpoint configurations, logs, and S3 artifacts have their own lifecycles.
 
 Use `--json` or `-o json` for automation. Errors go to stderr. Command help lists the available flags.
 
@@ -158,12 +150,11 @@ Use `--json` or `-o json` for automation. Errors go to stderr. Command help list
 
 ## Coding agents
 
-Use an existing endpoint that serves a coding model with streaming OpenAI Chat Completions.
+Replace `my-coder` with the name of an existing endpoint that serves a coding model with streaming OpenAI Chat Completions.
 
 ```bash
-CODING_ENDPOINT=my-coder
-hf aws pi "$CODING_ENDPOINT" -- -p "Explain this repository"
-hf aws opencode "$CODING_ENDPOINT" -- run "Explain this repository"
+hf aws pi my-coder --region us-east-1 -- -p "Explain this repository"
+hf aws opencode my-coder --region us-east-1 -- run "Explain this repository"
 hf aws skills install
 ```
 
