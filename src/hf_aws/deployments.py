@@ -67,13 +67,15 @@ class Deployments:
                 details["containers"] = []
                 for container in containers:
                     env = container.get("Environment", {})
-                    served_names = env.get("SM_VLLM_SERVED_MODEL_NAME")
+                    served_names = env.get("SM_VLLM_SERVED_MODEL_NAME", "").split()
+                    max_model_len = env.get("SM_VLLM_MAX_MODEL_LEN", "")
                     details["containers"].append(
                         {
                             "model_id": env.get("SM_VLLM_MODEL") or env.get("HF_MODEL_ID"),
                             "model_server": "vllm" if env.get("SM_VLLM_MODEL") else None,
-                            "served_model_name": served_names.split()[0] if served_names else None,
+                            "served_model_name": served_names[0] if served_names else None,
                             "image": container.get("Image"),
+                            **({"max_model_len": max_model_len} if max_model_len else {}),
                         }
                     )
         endpoint["variants"] = list(variants.values())

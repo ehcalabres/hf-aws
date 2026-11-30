@@ -15,6 +15,22 @@ def invoke(monkeypatch, *args):
     return cli.main()
 
 
+def test_install_bundled_skill(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert invoke(monkeypatch, "skills", "install", "--json") == 0
+    target = tmp_path / ".agents" / "skills" / "hf-aws" / "SKILL.md"
+    assert json.loads(capsys.readouterr().out) == {"path": str(target)}
+    bundled = target.read_text()
+    assert "name: hf-aws" in bundled
+    assert invoke(monkeypatch, "skills", "install") == 0
+
+    target.write_text("local instructions")
+    assert invoke(monkeypatch, "skills", "install") == 1
+    assert target.read_text() == "local instructions"
+    assert invoke(monkeypatch, "skills", "install", "--force") == 0
+    assert target.read_text() == bundled
+
+
 @pytest.fixture(autouse=True)
 def offline_recipe_source(monkeypatch):
     monkeypatch.setenv("HF_AWS_DISABLE_TELEMETRY", "1")

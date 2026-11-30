@@ -39,7 +39,7 @@ def command_topic(args: Namespace) -> str:
         for mode in ("list_recipes", "inspect", "dry_run", "print_code"):
             if getattr(args, mode):
                 return f"deploy/{mode.replace('_', '-')}"
-    if args.command in {"deployments", "recipes"}:
+    if args.command in {"deployments", "recipes", "skills"}:
         return f"{args.command}/{args.action}"
     return args.command
 

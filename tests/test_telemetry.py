@@ -184,6 +184,43 @@ def test_endpoint_command_uses_only_the_subcommand_name(monkeypatch, sender):
     assert sender.call_args.kwargs["user_agent"] is None
 
 
+@pytest.mark.parametrize(
+    ("harness", "exit_code", "outcome"),
+    [("pi", 0, "succeeded"), ("opencode", 7, "process-failed"), ("pi", 130, "interrupted")],
+)
+def test_harness_telemetry_preserves_process_exit_code(monkeypatch, sender, harness, exit_code, outcome):
+    launch = Mock(return_value=exit_code)
+    monkeypatch.setattr(cli, "launch", launch)
+    assert (
+        invoke(monkeypatch, harness, "private-endpoint", "--model", "private/model", "--", "private prompt")
+        == exit_code
+    )
+    assert launch.call_args.args[3] == ["private prompt"]
+    sender.assert_called_once()
+    assert sender.call_args.args == (f"hf-aws/cli/{harness}/{outcome}",)
+    assert sender.call_args.kwargs["user_agent"] is None
+
+
+def test_harness_launcher_error_is_distinct_from_process_failure(monkeypatch, sender, capsys):
+    monkeypatch.setattr(cli, "launch", Mock(side_effect=cli.AwsError("Cannot access private-endpoint")))
+    assert invoke(monkeypatch, "opencode", "private-endpoint", "--json") == 1
+    assert json.loads(capsys.readouterr().err)["error"] == "Cannot access private-endpoint"
+    sender.assert_called_once()
+    assert sender.call_args.args == ("hf-aws/cli/opencode/failed",)
+    assert sender.call_args.kwargs["user_agent"] is None
+
+
+def test_skill_install_telemetry_omits_local_path(monkeypatch, sender, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert invoke(monkeypatch, "skills", "install", "--json") == 0
+    target = tmp_path / ".agents" / "skills" / "hf-aws" / "SKILL.md"
+    assert json.loads(capsys.readouterr().out) == {"path": str(target)}
+    assert target.is_file()
+    sender.assert_called_once()
+    assert sender.call_args.args == ("hf-aws/cli/skills/install/succeeded",)
+    assert sender.call_args.kwargs["user_agent"] is None
+
+
 def test_sdk_worker_sends_unauthenticated_telemetry_before_exit(monkeypatch, sender):
     monkeypatch.setattr(telemetry, "send_telemetry", _telemetry.send_telemetry)
     monkeypatch.setattr(_headers, "detect_agent", lambda: None, raising=False)
