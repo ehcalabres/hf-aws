@@ -37,6 +37,7 @@ IMAGE_FRAMEWORKS = {
 }
 INDEX_METADATA = (
     "recipe",
+    "file",
     "spec_name",
     "primary",
     "package_name",
@@ -59,7 +60,7 @@ class RecipeOption:
     package: dict | None
     specification: dict
     metadata: dict = field(default_factory=dict)
-    revision: str | None = None
+    aliases: tuple[str, ...] = ()
 
 
 def _source_parts(source: str) -> tuple[str, str, str]:
@@ -86,9 +87,8 @@ def list_recipes(source: str, token: str | None) -> list[dict]:
         if kind == "datasets":
             indexed = _dataset_index(repo_id, prefix, token)
             if indexed is not None:
-                groups, _ = indexed
                 rows = []
-                for model_id, recipes in sorted(groups.items()):
+                for model_id, recipes in sorted(indexed.items()):
                     paths = list(dict.fromkeys(row["file"] for row in recipes))
                     entry = {"model_id": model_id, "path": paths[0], "recipe_count": len(recipes)}
                     if len(paths) > 1:
@@ -130,16 +130,13 @@ def list_recipes(source: str, token: str | None) -> list[dict]:
     return rows
 
 
-def _dataset_index(repo_id: str, prefix: str, token: str | None) -> tuple[dict[str, list[dict]], str] | None:
+def _dataset_index(repo_id: str, prefix: str, token: str | None) -> dict[str, list[dict]] | None:
     filename = f"{prefix}recipes.jsonl"
     location = f"hf://datasets/{repo_id}/{filename}"
     try:
-        info = hf_hub_download(repo_id, filename, repo_type="dataset", token=token, dry_run=True)
+        path = hf_hub_download(repo_id, filename, repo_type="dataset", token=token)
     except RemoteEntryNotFoundError:
         return None
-    revision = info.commit_hash
-    path = hf_hub_download(repo_id, filename, repo_type="dataset", revision=revision, token=token)
-
     groups: dict[str, list[dict]] = {}
     with Path(path).open(encoding="utf-8") as index:
         for number, line in enumerate(index, 1):
@@ -157,7 +154,7 @@ def _dataset_index(repo_id: str, prefix: str, token: str | None) -> tuple[dict[s
         if len({(row["file"], row["spec_name"]) for row in rows}) != len(rows):
             raise AwsError(f"Duplicate recipe specifications for {model_id} in {location}")
         rows.sort(key=lambda row: (_part_number(row["file"]), row["file"], not row["primary"]))
-    return groups, revision
+    return groups
 
 
 def _validate_index_row(row: dict) -> None:
@@ -204,20 +201,20 @@ def _part_number(path: str) -> int:
     return int(part[1]) if part else 0
 
 
-def _indexed_options(repo_id: str, rows: list[dict], revision: str) -> dict[str, RecipeOption]:
-    names = Counter(row["recipe"] for row in rows if not row["primary"])
+def _indexed_options(source: str, rows: list[dict]) -> dict[str, RecipeOption]:
+    indexed_names = Counter(row["recipe"] for row in rows)
+    additional_names = Counter(row["recipe"] for row in rows if not row["primary"])
     options = {}
     for row in rows:
         part = _part_number(row["file"]) or 1
+        indexed_name = row["recipe"]
         if row["primary"]:
-            name = "primary" if not options else f"primary-part-{part}"
-            if name in names:
-                name = f"@{name}"
+            alias = "primary" if not options else f"primary-part-{part}"
+            if alias in additional_names:
+                alias = f"@{alias}"
         else:
-            name = row["recipe"]
-            if names[name] > 1:
-                name = f"{name}@part-{part}"
-        source = f"hf://datasets/{repo_id}/{row['file']}"
+            alias = f"{indexed_name}@part-{part}" if additional_names[indexed_name] > 1 else indexed_name
+        name = indexed_name if indexed_names[indexed_name] == 1 else alias
         if name in options:
             raise AwsError(f"Duplicate recipe selector '{name}' in {source}")
         specification = {
@@ -225,25 +222,9 @@ def _indexed_options(repo_id: str, rows: list[dict], revision: str) -> dict[str,
             "Containers": [{"Image": row["image"], "Environment": row["environment"]}],
         }
         metadata = {key: row[key] for key in INDEX_METADATA if key in row}
-        options[name] = RecipeOption(source, None, specification, metadata, revision)
+        aliases = (alias,) if name != alias else ()
+        options[name] = RecipeOption(source, None, specification, metadata, aliases)
     return options
-
-
-def resolve_recipe(option: RecipeOption, token: str | None) -> tuple[dict, dict]:
-    if option.package is not None:
-        return option.package, option.specification
-    _, repo_id, prefix = _source_parts(option.source)
-    try:
-        path = hf_hub_download(repo_id, prefix.rstrip("/"), repo_type="dataset", revision=option.revision, token=token)
-    except (HfHubHTTPError, OSError) as error:
-        raise AwsError(f"Cannot download indexed recipe file {option.source} at revision {option.revision}") from error
-    package = read_recipe(Path(path), option.source)
-    if option.metadata["primary"]:
-        return package, package["InferenceSpecification"]
-    for spec in package.get("AdditionalInferenceSpecifications", []):
-        if spec["Name"] == option.metadata["spec_name"]:
-            return package, spec
-    raise AwsError(f"Recipe '{option.metadata['spec_name']}' is missing from {option.source}")
 
 
 def _model_files(paths: Iterable[str], filename: str) -> list[str]:
@@ -340,8 +321,7 @@ def load_recipes(
     filename = f"{prefix}{model_id}.json"
     try:
         if kind == "datasets" and (indexed := _dataset_index(repo_id, prefix, token)) is not None:
-            groups, revision = indexed
-            return _indexed_options(repo_id, groups.get(model_id, []), revision)
+            return _indexed_options(f"hf://datasets/{repo_id}/{prefix}recipes.jsonl", indexed.get(model_id, []))
         packages = (_dataset_recipes if kind == "datasets" else _bucket_recipes)(repo_id, filename, token)
     except (LocalEntryNotFoundError, OfflineModeIsEnabled):
         if implicit:
@@ -420,7 +400,9 @@ def select_recipe(options: dict[str, RecipeOption], name: str | None, instance_t
     if name is not None:
         if name in options:
             return name
-        aliases = [key for key, option in options.items() if option.metadata.get("recipe") == name]
+        aliases = [
+            key for key, option in options.items() if name in option.aliases or option.metadata.get("recipe") == name
+        ]
         if len(aliases) == 1:
             return aliases[0]
         raise AwsError(f"Unknown or ambiguous recipe '{name}' for {model_id}. {hint}")
@@ -490,15 +472,21 @@ def image_for_region(image: str, region: str, instance_type: str, location: str)
     )
 
 
-def default_package(name: str, model_id: str, image: str, instance_type: str, environment: dict[str, str]) -> dict:
+def model_package(name: str, model_id: str, specification: dict) -> dict:
     return {
         "ModelPackageName": name,
         "ModelPackageDescription": f"Hugging Face Hub model {model_id}",
         "InferenceSpecification": {
-            "Containers": [{"Image": image, "Environment": environment}],
             "SupportedContentTypes": ["application/json"],
             "SupportedResponseMIMETypes": ["application/json"],
-            "SupportedRealtimeInferenceInstanceTypes": [instance_type],
+            **specification,
         },
-        "ModelApprovalStatus": "Approved",
     }
+
+
+def default_package(name: str, model_id: str, image: str, instance_type: str, environment: dict[str, str]) -> dict:
+    specification = {
+        "Containers": [{"Image": image, "Environment": environment}],
+        "SupportedRealtimeInferenceInstanceTypes": [instance_type],
+    }
+    return {**model_package(name, model_id, specification), "ModelApprovalStatus": "Approved"}

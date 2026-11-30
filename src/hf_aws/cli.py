@@ -405,6 +405,7 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session) -> None:
 def run_recipe_list(args: argparse.Namespace) -> None:
     source = configured_recipe_source(args) or DEFAULT_RECIPE_SOURCE
     rows = list_recipes(source, args.token)
+    indexed = bool(rows and "recipe_count" in rows[0])
     if args.output != "json":
         for row in rows:
             if parts := row.get("parts"):
@@ -414,8 +415,8 @@ def run_recipe_list(args: argparse.Namespace) -> None:
         f"SageMaker recipes · {source}",
         {
             "model_id": "Model",
-            "path": "Recipe file",
-            **({"recipe_count": "Recipes"} if rows and "recipe_count" in rows[0] else {}),
+            "path": "Package reference" if indexed else "Recipe file",
+            **({"recipe_count": "Recipes"} if indexed else {}),
         },
         rows,
         empty=f"No recipes found in {source}.",

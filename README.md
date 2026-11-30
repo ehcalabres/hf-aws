@@ -86,7 +86,7 @@ dataset. Sign in with `hf auth login` using an account with read access.
 ```bash
 hf aws deploy --list-recipes
 hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --list-recipes
-hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --recipe primary-part-2 --inspect
+hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 --recipe p5-48xlarge-vllm-tp8-a1018c8c10 --inspect
 ```
 
 `deploy MODEL_ID` automatically uses the primary optimized recipe when one is
@@ -106,26 +106,27 @@ Either URI can include a directory prefix. Store a ModelPackage at
 `AdditionalInferenceSpecifications` defines alternatives using each entry's
 `Name` as its selector.
 
-For datasets with `recipes.jsonl`, the CLI uses the index for browsing and
-selection. The index supplies the preferred instance, context length, measured
-capabilities, and deployment settings. `--inspect` shows benchmark metrics when
-available. JSON previews also include the CloudFormation template URL.
-Deployment and inspection load the selected ModelPackage from the same dataset
-revision as the index. Datasets without an index and Hub buckets use package
-file discovery.
-`--recipe` accepts the indexed recipe name as well as the primary selectors
-shown by `--list-recipes`.
+For datasets with `recipes.jsonl`, the CLI uses the index for browsing,
+inspection, and deployment. The index supplies the image, environment,
+preferred instance, deployment settings, and benchmark metadata. Dry runs and
+Python exports build their ModelPackage configuration from these fields. The
+index's `file` field is retained as a package reference in `recipe_metadata`.
+Datasets without an index and Hub buckets use package file discovery.
+`--inspect` shows benchmark metrics when available. JSON previews also include
+the CloudFormation template URL.
+`--list-recipes` shows the indexed recipe IDs and marks the automatic default.
+`--recipe` also accepts legacy primary aliases such as `primary-part-2`.
 
 For larger catalogs, store consecutive `<model-id>-part-1.json`,
 `<model-id>-part-2.json`, and so on. The CLI groups the parts under a single
-model. Part 1 supplies `primary`, and subsequent primaries are selectable as
-`primary-part-2`, `primary-part-3`, and so on. Named recipes keep their names.
+model. Part 1 supplies the automatic default. For packages discovered without
+an index, primaries are listed as `primary`, `primary-part-2`, and so on.
 If a name occurs in multiple parts, the CLI appends `@part-N` to distinguish
-the options. Inspect and dry-run output identify the source file for the selected
-recipe. When `<model-id>.json` exists, the CLI uses that file.
+the options. With file discovery, inspect and dry-run output show the selected
+package file. When `<model-id>.json` exists, file discovery uses that file.
 
-Deployment planning generates a default ModelPackage when the recipe file is
-absent or the default dataset is unavailable to the caller. An inaccessible
+Deployment planning generates a default ModelPackage when the model has no
+recipe or the default dataset is unavailable to the caller. An inaccessible
 explicit source or an invalid recipe produces an error.
 
 For images in the SageMaker SDK catalog, the CLI resolves the recipe's pinned

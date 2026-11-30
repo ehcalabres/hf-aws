@@ -20,7 +20,7 @@ from hf_aws.recipes import (
     default_package,
     image_for_region,
     load_recipes,
-    resolve_recipe,
+    model_package,
     select_recipe,
 )
 from hf_aws.schemas import get_schema_samples
@@ -218,16 +218,20 @@ def deployment_plan(
         option = options[recipe_name]
         source = option.source
         recipe_metadata = option.metadata
-        package, specification = resolve_recipe(option, token)
-        spec = deepcopy(specification)
+        spec = deepcopy(option.specification)
         spec.pop("Name", None)
         spec.pop("Description", None)
-        package = {key: value for key, value in package.items() if key != "AdditionalInferenceSpecifications"}
-        package["InferenceSpecification"] = spec
+        if option.package is None:
+            package = model_package(recipe_metadata.get("package_name") or name, model_id, spec)
+        else:
+            package = {
+                key: value for key, value in option.package.items() if key != "AdditionalInferenceSpecifications"
+            }
+            package["InferenceSpecification"] = spec
         containers = spec["Containers"]
         if any(container.get("ProductId") or container.get("AdditionalS3DataSource") for container in containers):
             raise AwsError(f"Recipe '{recipe_name}' requires a registered SageMaker model package for deployment")
-        supported = option.specification.get("SupportedRealtimeInferenceInstanceTypes", [])
+        supported = spec.get("SupportedRealtimeInferenceInstanceTypes", [])
         if instance_type is None:
             if not supported:
                 raise AwsError(f"Recipe '{recipe_name}' has no instance type list. Specify --instance-type")

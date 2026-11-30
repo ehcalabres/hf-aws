@@ -288,9 +288,7 @@ def test_deploy_selects_from_all_recipe_parts(monkeypatch, capsys, tmp_path, kin
     assert "Incomplete recipe parts" in json.loads(capsys.readouterr().err)["error"]
 
 
-def test_recipe_index_lists_metadata_and_loads_only_selected_package(
-    monkeypatch, capsys, tmp_path, offline_recipe_source
-):
+def test_recipe_index_is_the_only_file_used_for_planning(monkeypatch, capsys, tmp_path, offline_recipe_source):
     monkeypatch.setattr(recipes, "_dataset_index", offline_recipe_source)
     model = "example/model"
     first, selected = (f"{model}-part-{n}.json" for n in (1, 2))
@@ -300,6 +298,7 @@ def test_recipe_index_lists_metadata_and_loads_only_selected_package(
         "model_id": model,
         "file": selected,
         "recipe": "long-context",
+        "package_name": "example-model-part-2",
         "spec_name": "primary",
         "primary": True,
         "image": image,
@@ -332,21 +331,13 @@ def test_recipe_index_lists_metadata_and_loads_only_selected_package(
         json.dumps(record) + "\n" + json.dumps({**record, "file": first, "recipe": "short-context"}) + "\n",
         encoding="utf-8",
     )
-    package = recipes.default_package("example", model, image, "ml.g6.4xlarge", env)
-    package_path = tmp_path / "package.json"
-    package_path.write_text(json.dumps(package), encoding="utf-8")
-    fetched = []
 
-    def download(repo_id, filename, *, repo_type, token, revision=None, dry_run=False):
-        assert repo_id == "hf-rev/sagemaker-recipes" and repo_type == "dataset"
-        if dry_run:
-            assert filename == "recipes.jsonl"
-            return Mock(commit_hash="index-revision")
-        assert revision == "index-revision"
-        fetched.append(filename)
-        return {"recipes.jsonl": index, selected: package_path}[filename]
+    def download(repo_id, filename, *, repo_type, token):
+        assert (repo_id, filename, repo_type) == ("hf-rev/sagemaker-recipes", "recipes.jsonl", "dataset")
+        return index
 
-    monkeypatch.setattr(recipes, "hf_hub_download", download)
+    fetched = Mock(side_effect=download)
+    monkeypatch.setattr(recipes, "hf_hub_download", fetched)
     assert invoke(monkeypatch, "deploy", "--list-recipes", "--json") == 0
     assert json.loads(capsys.readouterr().out) == [
         {"model_id": model, "path": first, "parts": [first, selected], "recipe_count": 2}
@@ -354,26 +345,41 @@ def test_recipe_index_lists_metadata_and_loads_only_selected_package(
     assert invoke(monkeypatch, "deploy", model, "--list-recipes", "--json") == 0
     listing = capsys.readouterr().out
     rows = json.loads(listing)
-    assert [row["name"] for row in rows] == ["primary", "primary-part-2"]
+    assert [row["name"] for row in rows] == ["short-context", "long-context"]
+    assert [row["primary"] for row in rows] == [True, False]
     assert rows[1]["context_tokens"] == 4096
     assert rows[1]["recipe_metadata"]["metrics"] == record["metrics"]
     assert "recipe-secret" not in listing
-    assert fetched == ["recipes.jsonl", "recipes.jsonl"]
+    assert fetched.call_count == 2
 
-    assert invoke(monkeypatch, "deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--dry-run") == 0
+    command = ("deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--name", "index-preview")
+    assert invoke(monkeypatch, *command, "--dry-run") == 0
     plan = json.loads(capsys.readouterr().out)
-    assert fetched[-2:] == ["recipes.jsonl", selected]
-    assert plan["recipe_name"] == "primary-part-2"
+    assert fetched.call_count == 3
+    assert plan["recipe_name"] == "long-context"
+    assert plan["available_recipes"] == ["short-context", "long-context"]
     assert plan["instance_type"] == "ml.g6.4xlarge"
     assert plan["startup_timeout_seconds"] == 1200
     assert plan["inference_ami_version"] == record["deployment"]["inference_ami_version"]
-    assert plan["model_package"]["InferenceSpecification"]["Containers"][0]["Image"] == image.replace(
-        "us-west-2", "us-east-1"
-    )
+    assert plan["recipe_source"] == "hf://datasets/hf-rev/sagemaker-recipes/recipes.jsonl"
+    assert plan["recipe_metadata"]["file"] == selected
+    assert plan["model_package"]["ModelPackageName"] == "example-model-part-2"
+    container = plan["model_package"]["InferenceSpecification"]["Containers"][0]
+    assert container["Image"] == image.replace("us-west-2", "us-east-1")
+    assert container["Environment"] == {"SM_VLLM_MODEL": model, "SM_VLLM_HOST": "0.0.0.0"}
+
+    assert invoke(monkeypatch, *command, "--print-code") == 0
+    scope = {"__name__": "generated"}
+    exec(compile(capsys.readouterr().out, "deploy.py", "exec"), scope)
+    assert scope["PLAN"] == plan
 
     monkeypatch.setenv("COLUMNS", "80")
-    assert invoke(monkeypatch, "deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--inspect") == 0
-    benchmarks = capsys.readouterr().out.partition("Benchmarks")[2]
+    options = ("deploy", model, "--recipe", "primary-part-2", "--region", "us-east-1", "--inspect")
+    assert invoke(monkeypatch, *options) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("long-context · ")
+    assert fetched.call_count == 5
+    benchmarks = output.partition("Benchmarks")[2]
     for detail in (
         "us-east-2",
         "2026-11-28",

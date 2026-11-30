@@ -1,5 +1,4 @@
 import json
-from copy import deepcopy
 from datetime import datetime, timezone
 from io import BytesIO
 from unittest.mock import Mock, call
@@ -120,30 +119,12 @@ def test_quotas_hide_non_endpoint_limits():
 
 
 @pytest.mark.parametrize("optimized,wait", [(False, True), (True, False)])
-def test_apply_plan_creates_endpoint_from_model_package(monkeypatch, tmp_path, optimized, wait):
+def test_apply_plan_creates_endpoint_from_resolved_recipe(monkeypatch, optimized, wait):
     model_id = "example/model" if optimized else "openai-community/gpt2"
     source = None
     if optimized:
         source = "hf://datasets/example/recipes"
         image = f"123456789012.dkr.ecr.{REGION}.amazonaws.com/custom:1"
-        package = recipes.default_package(
-            "example",
-            model_id,
-            image,
-            "ml.p5e.48xlarge",
-            {
-                "SM_VLLM_MODEL": model_id,
-                "SM_VLLM_TENSOR_PARALLEL_SIZE": "8",
-                "SM_VLLM_TOKENIZER_MODE": "auto",
-                "SM_VLLM_MAX_MODEL_LEN": "8192",
-            },
-        )
-        alternative = deepcopy(package["InferenceSpecification"])
-        alternative["Name"] = "long-context"
-        package["AdditionalInferenceSpecifications"] = [alternative]
-        package["InferenceSpecification"]["Containers"][0]["Environment"]["SM_VLLM_MAX_MODEL_LEN"] = "2048"
-        path = tmp_path / "recipe.json"
-        path.write_text(json.dumps(package), encoding="utf-8")
         row = {
             "model_id": model_id,
             "file": f"{model_id}.json",
@@ -151,15 +132,20 @@ def test_apply_plan_creates_endpoint_from_model_package(monkeypatch, tmp_path, o
             "spec_name": "long-context",
             "primary": False,
             "image": image,
-            "environment": alternative["Containers"][0]["Environment"],
+            "environment": {
+                "SM_VLLM_MODEL": model_id,
+                "SM_VLLM_TENSOR_PARALLEL_SIZE": "8",
+                "SM_VLLM_TOKENIZER_MODE": "auto",
+                "SM_VLLM_MAX_MODEL_LEN": "8192",
+            },
             "instance_types": ["ml.p5e.48xlarge"],
             "deployment": {
                 "inference_ami_version": "al2-ami-sagemaker-inference-gpu-3-1",
                 "startup_health_check_timeout_s": 2400,
             },
         }
-        monkeypatch.setattr(recipes, "_dataset_index", Mock(return_value=({model_id: [row]}, "index-revision")))
-        monkeypatch.setattr(recipes, "hf_hub_download", Mock(return_value=path))
+        monkeypatch.setattr(recipes, "_dataset_index", Mock(return_value={model_id: [row]}))
+        monkeypatch.setattr(recipes, "hf_hub_download", Mock(side_effect=AssertionError("Only the index is needed")))
     plan = deployment_plan(
         model_id,
         name=NAME,
