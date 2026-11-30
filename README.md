@@ -118,11 +118,14 @@ Deployment planning generates a default ModelPackage when the model has no
 recipe or the default dataset is unavailable to the caller. An inaccessible
 explicit source or an invalid recipe produces an error.
 
-For images in the SageMaker SDK catalog, the CLI resolves the recipe's pinned
-tag in the AWS session's region or the region supplied with `--region`. For
-newer Hugging Face vLLM tags, it can use the same AWS-owned registry account
-in both regions. Custom ECR images and S3 artifacts referenced by the recipe
-need to be in the deployment region.
+For cross-region ECR recipe images, the CLI looks up the image in the
+[SageMaker DLC image dataset](https://huggingface.co/datasets/hf-rev/sagemaker-dlcs-uris).
+It matches the repository and any tag or digest in the recipe URI, then
+replaces the ECR host with the one listed for the AWS session's region or the
+region supplied with `--region`. A digest pin requires a matching digest in
+both regions. If the dataset has no match, supply an image URI for the
+deployment region or deploy in the image's source region. Custom ECR images
+and S3 artifacts referenced by the recipe need to be in the deployment region.
 
 The selected recipe uses its preferred instance, or the first supported instance
 if no preference is recorded. With `--instance-type`, the CLI uses the default

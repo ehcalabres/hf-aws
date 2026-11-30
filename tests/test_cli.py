@@ -29,6 +29,24 @@ def mock_recipe_index(monkeypatch, tmp_path, *rows):
     return download
 
 
+def mock_image_catalog(monkeypatch, tmp_path, *entries):
+    rows = [
+        {"scope": "inference", "region": uri.split(".")[3], "image_uri": uri, "image_digest": digest}
+        for uri, digest in entries
+    ]
+    path = tmp_path / "images.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    download_recipes = recipes.hf_hub_download
+    download_catalog = Mock(return_value=path)
+
+    def download(repo_id, *args, **kwargs):
+        download_file = download_catalog if repo_id == recipes.IMAGE_CATALOG_REPO else download_recipes
+        return download_file(repo_id, *args, **kwargs)
+
+    monkeypatch.setattr(recipes, "hf_hub_download", download)
+    return download_catalog
+
+
 def test_catalog_projected_cost(monkeypatch, capsys):
     assert invoke(monkeypatch, "-o", "json", "instances", "ml.g6.2xlarge", "--instances", "2", "--hours", "24") == 0
     data = json.loads(capsys.readouterr().out)
@@ -206,9 +224,10 @@ def test_recipe_list_reads_model_counts_from_prefixed_index(monkeypatch, capsys,
     assert "Duplicate recipe ID 'catalog-id'" in json.loads(capsys.readouterr().err)["error"]
 
 
-def test_recipe_index_is_the_only_file_used_for_planning(monkeypatch, capsys, tmp_path):
+def test_recipe_index_supplies_settings_for_planning(monkeypatch, capsys, tmp_path):
     model = "example/model"
-    image = "763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm@sha256:" + "a" * 64
+    digest = "sha256:" + "a" * 64
+    image = f"763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm@{digest}"
     env = {"SM_VLLM_MODEL": model, "API_KEY": "recipe-secret"}
     record = {
         "model_id": model,
@@ -246,6 +265,13 @@ def test_recipe_index_is_the_only_file_used_for_planning(monkeypatch, capsys, tm
         {**record, "file": f"{model}-part-2.json", "recipe": "short-context"},
         {**record, "file": f"{model}-part-1.json"},
     )
+    mock_image_catalog(
+        monkeypatch,
+        tmp_path,
+        ("763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm:build-1", digest),
+        ("763104351884.dkr.ecr.us-east-1.amazonaws.com/huggingface-vllm:build-1", digest),
+        ("692866216735.dkr.ecr.eu-south-1.amazonaws.com/huggingface-vllm:build-1", digest),
+    )
     assert invoke(monkeypatch, "deploy", "--list-recipes", "--json") == 0
     assert json.loads(capsys.readouterr().out) == [{"model_id": model, "recipe_count": 2}]
     assert invoke(monkeypatch, "deploy", model, "--list-recipes", "--json") == 0
@@ -258,7 +284,7 @@ def test_recipe_index_is_the_only_file_used_for_planning(monkeypatch, capsys, tm
     assert "recipe-secret" not in listing
     assert fetched.call_count == 2
 
-    command = ("deploy", model, "--recipe", "long-context", "--region", "us-east-1", "--name", "index-preview")
+    command = ("deploy", model, "--recipe", "long-context", "--region", "eu-south-1", "--name", "index-preview")
     assert invoke(monkeypatch, *command, "--dry-run") == 0
     plan = json.loads(capsys.readouterr().out)
     assert fetched.call_count == 3
@@ -271,7 +297,7 @@ def test_recipe_index_is_the_only_file_used_for_planning(monkeypatch, capsys, tm
     assert plan["recipe_metadata"].keys().isdisjoint({"file", "package_name"})
     assert plan["model_package"]["ModelPackageName"] == "index-preview"
     container = plan["model_package"]["InferenceSpecification"]["Containers"][0]
-    assert container["Image"] == image.replace("us-west-2", "us-east-1")
+    assert container["Image"] == image.replace("763104351884.dkr.ecr.us-west-2", "692866216735.dkr.ecr.eu-south-1")
     assert container["Environment"] == {"SM_VLLM_MODEL": model, "SM_VLLM_HOST": "0.0.0.0"}
 
     assert invoke(monkeypatch, *command, "--print-code") == 0
@@ -310,7 +336,7 @@ def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypa
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
     model_id = "example/model"
-    image_path = "huggingface-vllm:0.17.0-transformers4.57.5-gpu-py312-cu129-ubuntu22.04"
+    image_path = "huggingface-vllm:0.33.0-transformers5.19.0-gpu-py312-cu130-ubuntu24.04"
     record = {
         "model_id": model_id,
         "recipe": "session-test",
@@ -320,6 +346,12 @@ def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypa
         "environment": {"SM_VLLM_MODEL": model_id, "SM_VLLM_TENSOR_PARALLEL_SIZE": "8", "API_KEY": "recipe-secret"},
     }
     download = mock_recipe_index(monkeypatch, tmp_path, record)
+    catalog_download = mock_image_catalog(
+        monkeypatch,
+        tmp_path,
+        (record["image"], None),
+        (f"692866216735.dkr.ecr.eu-south-1.amazonaws.com/{image_path}", None),
+    )
     settings = ("--profile", "recipe-test", "--role-name", "SageMakerExecutionRole", "--env", "MODE=preview")
     options = ("deploy", model_id, "--name", "recipe-preview", *settings)
     assert invoke(monkeypatch, *options, "--dry-run") == 0
@@ -327,6 +359,9 @@ def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypa
     assert plan["region"] == "eu-south-1"
     assert plan["recipe_source"] == "hf://datasets/hf-rev/sagemaker-recipes/recipes.jsonl"
     download.assert_called_once_with("hf-rev/sagemaker-recipes", "recipes.jsonl", repo_type="dataset", token=None)
+    catalog_download.assert_called_once_with(
+        "hf-rev/sagemaker-dlcs-uris", "data/images.jsonl", repo_type="dataset", token=None
+    )
     container = plan["model_package"]["InferenceSpecification"]["Containers"][0]
     assert container["Image"] == f"692866216735.dkr.ecr.eu-south-1.amazonaws.com/{image_path}"
     assert container["Environment"]["SM_VLLM_TENSOR_PARALLEL_SIZE"] == "8"
@@ -362,6 +397,71 @@ def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypa
     assert override["model_package"]["InferenceSpecification"]["Containers"][0]["Image"] == (
         f"763104351884.dkr.ecr.us-west-2.amazonaws.com/{image_path}"
     )
+
+    apply_plan = Mock(return_value={"name": "recipe-preview", "status": "Creating", "region": "eu-south-1"})
+    monkeypatch.setattr(cli, "apply_plan", apply_plan)
+    assert invoke(monkeypatch, *options, "--no-wait", "--json") == 0
+    request = apply_plan.call_args.args[0]
+    assert request["model_package"]["InferenceSpecification"]["Containers"][0]["Image"] == container["Image"]
+
+
+@pytest.mark.parametrize(
+    ("account", "tag", "region"),
+    [
+        ("763104351884", "9.99.0-transformers4.57.5-gpu-py312-cu129-ubuntu22.04", "us-east-1"),
+        ("763104351884", "0.17.0-transformers4.57.3-gpu-py312-cu129-ubuntu22.04", "eu-south-1"),
+        ("123456789012", "0.17.0-transformers4.57.5-gpu-py312-cu129-ubuntu22.04", "eu-south-1"),
+        ("763104351884", "0.17.0-transformers4.57.5-gpu-py312-cu129-ubuntu22.04", "us-west-3"),
+    ],
+)
+def test_cross_region_vllm_recipe_requires_catalog_match(monkeypatch, tmp_path, account, tag, region):
+    path = "huggingface-vllm:0.17.0-transformers4.57.5-gpu-py312-cu129-ubuntu22.04"
+    mock_image_catalog(
+        monkeypatch,
+        tmp_path,
+        (f"763104351884.dkr.ecr.us-west-2.amazonaws.com/{path}", None),
+        (f"692866216735.dkr.ecr.eu-south-1.amazonaws.com/{path}", None),
+    )
+    image = f"{account}.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm:{tag}"
+    with pytest.raises(recipes.AwsError, match=f"no matching catalog image in {region}"):
+        recipes.image_for_region(image, region, "test catalog")
+
+
+def test_cross_region_vllm_recipe_preserves_container_build_and_digest(monkeypatch, tmp_path):
+    digest = "sha256:" + "a" * 64
+    path = "huggingface-vllm:0.31.0-transformers5.15.0-gpu-py312-cu130-ubuntu24.04-v1.0"
+    source = f"763104351884.dkr.ecr.us-west-2.amazonaws.com/{path}"
+    destination = f"727897471807.dkr.ecr.cn-north-1.amazonaws.com.cn/{path}"
+    download = mock_image_catalog(
+        monkeypatch,
+        tmp_path,
+        (source, digest),
+        (destination, digest),
+        (f"692866216735.dkr.ecr.eu-south-1.amazonaws.com/{path}", "sha256:" + "b" * 64),
+    )
+    image = f"{source}@{digest}"
+    assert recipes.image_for_region(image, "cn-north-1", "test catalog", token="test-token") == (
+        f"{destination}@{digest}"
+    )
+    download.assert_called_once_with(
+        "hf-rev/sagemaker-dlcs-uris", "data/images.jsonl", repo_type="dataset", token="test-token"
+    )
+    with pytest.raises(recipes.AwsError, match="no matching catalog image in eu-south-1"):
+        recipes.image_for_region(image, "eu-south-1", "test catalog")
+
+
+def test_cross_region_vllm_digest_requires_consistent_registry(monkeypatch, tmp_path):
+    digest = "sha256:" + "a" * 64
+    mock_image_catalog(
+        monkeypatch,
+        tmp_path,
+        ("763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm:build-1", digest),
+        ("692866216735.dkr.ecr.eu-south-1.amazonaws.com/huggingface-vllm:build-1", digest),
+        ("123456789012.dkr.ecr.eu-south-1.amazonaws.com/huggingface-vllm:build-2", digest),
+    )
+    image = f"763104351884.dkr.ecr.us-west-2.amazonaws.com/huggingface-vllm@{digest}"
+    with pytest.raises(recipes.AwsError, match="no matching catalog image in eu-south-1"):
+        recipes.image_for_region(image, "eu-south-1", "test catalog")
 
 
 def test_deploy_lists_and_selects_named_recipes(monkeypatch, capsys, tmp_path):
