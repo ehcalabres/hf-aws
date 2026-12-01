@@ -15,7 +15,7 @@ hf aws --help
 
 Use AWS credentials from your shell or pass `--profile NAME`.
 
-The example recipe uses an `ml.p5.48xlarge` instance in `us-west-2`. [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes)
+The example recipe uses an `ml.p5.48xlarge` instance in `us-west-2`. All recipes are taken from our curated [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes).
 
 ```bash
 # Replace YOUR_SAGEMAKER_EXECUTION_ROLE or omit --role-name to use the configured or discovered role.
