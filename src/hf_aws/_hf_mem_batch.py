@@ -1,6 +1,5 @@
-"""Isolated batch worker for the published hf-mem release pinned by the adapter.
+"""Reuse metadata across layouts with the pinned hf-mem Python API.
 
-Executed by uvx's Python, not imported with hf-mem into the extension's environment.
 The pinned v1 API has no reusable estimation session. These narrowly scoped
 hooks reuse source metadata and Safetensors summaries, while every layout still
 runs upstream's unmodified estimation and fit calculations.
@@ -9,12 +8,16 @@ runs upstream's unmodified estimation and fit calculations.
 import asyncio
 import copy
 import json
-import sys
 from collections import OrderedDict
+from threading import Lock
 from typing import Any
 
+from hf_mem import Estimate, Listing, _safetensors, arun, estimate
 
-class CachedSource:
+_BATCH_LOCK = Lock()
+
+
+class _CachedSource:
     """One command's source cache; no disk cache or cross-command stale metadata."""
 
     MAX_READ_BYTES = 64 * 1024**2
@@ -53,73 +56,102 @@ class CachedSource:
         pass
 
 
-async def estimate_layouts(request: dict[str, Any]) -> list[dict[str, Any]]:
-    from hf_mem import __version__, _safetensors, estimate
+def estimate_layouts(
+    model_id: str,
+    layouts: list[tuple[int, float]],
+    options: dict[str, Any],
+    gpu_memory_utilization: float,
+    timeout: int,
+    token: str | None,
+) -> list[Estimate | Listing]:
+    # Serialize hf-aws batches while the temporary hooks are installed.
+    with _BATCH_LOCK:
+        return asyncio.run(
+            asyncio.wait_for(_estimate_layouts(model_id, layouts, options, gpu_memory_utilization, token), timeout)
+        )
 
-    if f"hf-mem@{__version__}" != request["version"]:
-        raise RuntimeError("Unexpected hf-mem version in batch worker")
+
+async def _estimate_layouts(
+    model_id: str,
+    layouts: list[tuple[int, float]],
+    options: dict[str, Any],
+    gpu_memory_utilization: float,
+    token: str | None,
+) -> list[Estimate | Listing]:
+    loop = asyncio.get_running_loop()
     open_source = estimate.open_source
     read_components = _safetensors.read_components
-    pool_min_files = _safetensors.POOL_MIN_FILES
-    sources: dict[tuple, tuple[CachedSource, Any]] = {}
+    sources: dict[tuple, tuple[_CachedSource, Any]] = {}
     summaries: dict[tuple, Any] = {}
 
     async def open_cached(model, revision=None, token=None, progress=None):
+        # Other hf-mem callers can still use their own event loops.
+        if asyncio.get_running_loop() is not loop:
+            return await open_source(model, revision, token, progress)
         key = (model, revision, token)
         if key not in sources:
             source, file = await open_source(model, revision, token, progress)
-            sources[key] = (CachedSource(source), file)
+            sources[key] = (_CachedSource(source), file)
         return sources[key]
 
-    async def read_cached(source, components, warnings=None, quantization=None):
+    async def read_cached(
+        source,
+        components,
+        warnings=None,
+        quantization=None,
+        tie_word_embeddings=False,
+        skip_mtp=False,
+        skip_prefixes=(),
+        tensor_metadata=None,
+        skipped_weights=None,
+        num_experts=None,
+    ):
+        args = (quantization, tie_word_embeddings, skip_mtp, skip_prefixes)
+        # Full tensor metadata can be large. Reuse its source reads through the bounded range cache.
+        if not isinstance(source, _CachedSource) or tensor_metadata is not None:
+            return await read_components(
+                source, components, warnings, *args, tensor_metadata, skipped_weights, num_experts
+            )
         key = (
-            id(source),
+            source,
             tuple((name, tuple(paths)) for name, paths in components.items()),
             json.dumps(quantization, sort_keys=True),
+            tie_word_embeddings,
+            skip_mtp,
+            skip_prefixes,
+            num_experts,
         )
         if key not in summaries:
             emitted: list[str] = []
-            value = await read_components(source, components, emitted, quantization)
-            summaries[key] = (value, emitted)
-        value, emitted = summaries[key]
+            skipped: dict[str, int] = {}
+            value = await read_components(
+                source, components, emitted, *args, skipped_weights=skipped, num_experts=num_experts
+            )
+            summaries[key] = (value, emitted, skipped)
+        value, emitted, skipped = summaries[key]
         if warnings is not None:
             warnings.extend(emitted)
+        if skipped_weights is not None:
+            skipped_weights.update(skipped)
         return copy.deepcopy(value)
 
     estimate.open_source = open_cached
     _safetensors.read_components = read_cached
-    _safetensors.POOL_MIN_FILES = 32  # Match the standalone CLI's large-repo behavior.
     results = []
     try:
-        for count, memory in request["layouts"]:
-            result = await estimate.arun(
-                request["model"],
-                **request["options"],
+        for count, memory in layouts:
+            result = await arun(
+                model_id,
+                **options,
+                hf_token=token,
                 gpu_memory=f"{count}x{memory:g}",
-                gpu_memory_utilization=request["utilization"],
+                gpu_memory_utilization=gpu_memory_utilization,
             )
-            payload = result.to_dict()
-            results.append(payload)
-            # Return listings to the adapter's existing actionable error handler.
-            if "files" in payload:
+            results.append(result)
+            if isinstance(result, Listing):
                 break
         return results
     finally:
         estimate.open_source = open_source
         _safetensors.read_components = read_components
-        _safetensors.POOL_MIN_FILES = pool_min_files
         await asyncio.gather(*(source.source.close() for source, _ in sources.values()), return_exceptions=True)
-
-
-def main() -> None:
-    try:
-        request = json.load(sys.stdin)
-        results = asyncio.run(estimate_layouts(request))
-        print(json.dumps(results))
-    except Exception as error:
-        print(f"hf-mem: error: {error}", file=sys.stderr)
-        raise SystemExit(1) from error
-
-
-if __name__ == "__main__":
-    main()

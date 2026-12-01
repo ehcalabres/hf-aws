@@ -1,8 +1,10 @@
 import json
 import sys
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from hf_mem import _safetensors
+from hf_mem import estimate as mem_estimate
 from huggingface_hub.errors import OfflineModeIsEnabled, RemoteEntryNotFoundError
 
 from hf_aws import cli, planning, recipes
@@ -709,6 +711,28 @@ def test_json_errors_are_on_stderr(monkeypatch, capsys):
     result = capsys.readouterr()
     assert result.out == ""
     assert "finite and positive" in json.loads(result.err)["error"]
+
+
+def test_estimate_uses_installed_binding_without_uv(monkeypatch, tmp_path, capsys):
+    header = json.dumps({"weight": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    (tmp_path / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+    monkeypatch.setenv("PATH", "")
+    opener = AsyncMock(wraps=mem_estimate.open_source)
+    reader = AsyncMock(wraps=_safetensors.read_components)
+    monkeypatch.setattr(mem_estimate, "open_source", opener)
+    monkeypatch.setattr(_safetensors, "read_components", reader)
+
+    assert invoke(monkeypatch, "estimate", str(tmp_path), "--token", "test-token", "--json") == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["estimator"] == "hf-mem@1.1.2"
+    fits = [row["fit"] for row in result["matches"]]
+    assert len({(fit["gpu_count"], fit["memory_per_gpu_bytes"]) for fit in fits}) > 1
+    assert {fit["required_bytes"] for fit in fits} == {4}
+    opener.assert_awaited_once_with(str(tmp_path), None, "test-token", None)
+    reader.assert_awaited_once()
+    assert mem_estimate.open_source is opener
+    assert _safetensors.read_components is reader
 
 
 def test_estimate_reuses_layouts_and_auto_deploy_selects_same_price_order(monkeypatch, capsys):
