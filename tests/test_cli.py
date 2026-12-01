@@ -372,6 +372,117 @@ def test_recipe_index_supplies_settings_for_planning(monkeypatch, capsys, tmp_pa
         assert detail in benchmarks
 
 
+def test_model_recipe_comparison_uses_selected_benchmark(monkeypatch, capsys, tmp_path):
+    model = "example/model"
+    base = {
+        "model_id": model,
+        "image": "example/custom:1",
+        "instance_types": ["ml.g6.2xlarge"],
+        "environment": {"SM_VLLM_MAX_MODEL_LEN": "65536", "VLLM_USE_RUST_FRONTEND": "1"},
+        "primary": False,
+    }
+    mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        {**base, "recipe": "legacy", "primary": True},
+        {
+            **base,
+            "recipe": "fast",
+            "context_length": 4096,
+            "capabilities": {"chat": True, "tool_calling": True, "vision": False},
+            "instance": {"price_per_hour_usd": 6.5, "price_region": "us-east-1"},
+            "metrics": [
+                {"suite": "single-request", "output_throughput": 12.5},
+                {
+                    "suite": "concurrency",
+                    "concurrency": 64,
+                    "output_throughput": 1250.4,
+                    "cost_per_million_output_tokens_usd": 5.5,
+                    "median_ttft_ms": 190.2,
+                    "median_tpot_ms": 24.2,
+                },
+            ],
+        },
+        {
+            **base,
+            "recipe": "economy",
+            "context_length": 16384,
+            "instance": {"price_per_hour_usd": 1.1, "price_region": "us-east-1"},
+            "metrics": [
+                {"suite": "single-request", "output_throughput": 20.0},
+                {
+                    "suite": "concurrency",
+                    "concurrency": 64,
+                    "output_throughput": 200.0,
+                    "cost_per_million_output_tokens_usd": 2.22,
+                },
+            ],
+        },
+    )
+    monkeypatch.setattr(cli.boto3, "Session", Mock(side_effect=AssertionError("Listing needs no AWS session")))
+
+    for sort, expected in {
+        "throughput": ["fast", "economy", "legacy"],
+        "cost": ["economy", "fast", "legacy"],
+        "ttft": ["fast", "legacy", "economy"],
+        "tpot": ["fast", "legacy", "economy"],
+        "hourly-cost": ["economy", "fast", "legacy"],
+        "context": ["legacy", "economy", "fast"],
+        "name": ["economy", "fast", "legacy"],
+    }.items():
+        assert invoke(monkeypatch, "deploy", model, "--list-recipes", "--order-by", sort, "--json") == 0
+        rows = json.loads(capsys.readouterr().out)
+        assert [row["name"] for row in rows] == expected
+        assert [row["name"] for row in rows if row["primary"]] == ["legacy"]
+        assert {row["name"]: (row["benchmark"] or {}).get("suite") for row in rows} == {
+            "fast": "concurrency",
+            "economy": "concurrency",
+            "legacy": None,
+        }
+
+    command = ("recipes", "list", "--model-id", model)
+    suite_options = ("--benchmark-suite", "single-request", "--order-by", "throughput", "--json")
+    for comparison in (command, ("sagemaker", "deploy", model, "--list-recipes")):
+        assert invoke(monkeypatch, *comparison, *suite_options) == 0
+        rows = json.loads(capsys.readouterr().out)
+        assert [row["name"] for row in rows] == ["economy", "fast", "legacy"]
+        assert rows[0]["benchmark"] == {"suite": "single-request", "output_throughput": 20.0}
+
+    monkeypatch.setenv("COLUMNS", "80")
+    assert invoke(monkeypatch, *command, "--order-by", "throughput") == 0
+    output = capsys.readouterr().out
+    for detail in (
+        "1,250.4 out tok/s",
+        "$/1M out",
+        "$5.50",
+        "190.2 ms TTFT",
+        "24.2 ms TPOT",
+        "$/h",
+        "$6.50",
+        "us-east-1",
+        "concurrency · 64 concurrent requests",
+        "Tool calling",
+        "Rust frontend",
+        "legacy (default)",
+    ):
+        assert detail in output
+    assert "Vision" not in output
+
+    assert invoke(monkeypatch, *command, "--benchmark-suite", "long-prefill") == 0
+    output = capsys.readouterr().out
+    assert "No benchmark results for suite 'long-prefill'" in output
+    assert "$/h" in output
+    assert "$/1M out" not in output
+
+
+@pytest.mark.parametrize("command", [("deploy", "org/model"), ("deploy", "--list-recipes"), ("recipes", "list")])
+def test_recipe_sorting_requires_model_comparison(monkeypatch, capsys, command):
+    with pytest.raises(SystemExit) as error:
+        invoke(monkeypatch, *command, "--order-by", "cost", "--json")
+    assert error.value.code == 2
+    assert "require listing recipes for a MODEL_ID" in json.loads(capsys.readouterr().err)["error"]
+
+
 def test_default_recipe_and_inspect_resolve_image_in_the_session_region(monkeypatch, capsys, tmp_path):
     config = tmp_path / "aws-config"
     config.write_text("[profile recipe-test]\nregion = eu-south-1\n", encoding="utf-8")

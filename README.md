@@ -111,10 +111,14 @@ hf auth login
 hf aws recipes list
 
 # Compare the recipes for one model using either command
-hf aws recipes list --model-id deepseek-ai/DeepSeek-V4-Flash-0731
-hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
-  --list-recipes
+hf aws recipes list --model-id openai/gpt-oss-20b --order-by cost
+hf aws deploy openai/gpt-oss-20b --list-recipes \
+  --benchmark-suite single-request --order-by ttft
 ```
+
+The comparison shows instance type, context length, capabilities, and, where available, hourly catalog rates (`$/h`), cost per million output tokens (`$/1M out`), throughput, and median latency. It uses the `concurrency` benchmark suite by default. See `--help` for the supported `--benchmark-suite` values.
+
+Use `--order-by throughput` for highest output tokens per second, `cost` for lowest cost per million output tokens, `ttft` or `tpot` for lowest median time to first token or time per output token, `hourly-cost` for lowest catalog instance rate, `context` for longest context, or `name` for alphabetical order. Missing values sort last. With `--json`, each recipe's `benchmark` field contains the selected suite result or `null`.
 
 Preview the quickstart recipe's role, hardware, container images, environment, and available benchmarks. Use another recipe ID from the list to preview that recipe.
 

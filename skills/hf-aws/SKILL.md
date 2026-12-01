@@ -21,10 +21,12 @@ Private recipes and gated models require Hugging Face authentication.
 
 - `models list --search QUERY` searches the Hub. `models MODEL_ID` shows the
   model and pipeline task.
-- `deploy MODEL_ID --list-recipes` compares optimized recipes. Run
-  `deploy MODEL_ID --recipe RECIPE --inspect` to inspect a specific recipe.
-  `recipes list` browses the catalog by model. `recipes list --model-id MODEL_ID`
-  shows the individual recipes for that Hub ID.
+- `deploy MODEL_ID --list-recipes` and `recipes list --model-id MODEL_ID`
+  compare optimized recipes. Use `--order-by throughput` for output tokens per
+  second, `--order-by cost` for USD per million output tokens, and
+  `--benchmark-suite single-request` for interactive workloads. Run
+  `deploy MODEL_ID --recipe RECIPE --inspect` for all benchmark suites and
+  resolved settings. `recipes list` browses the catalog by model.
 - `estimate MODEL_ID --hours HOURS --instances COUNT` compares memory fit and
   projected compute charges. The prices are catalog snapshots. Check regional
   pricing before quoting a cost and use `quota --instance-type SKU` to check

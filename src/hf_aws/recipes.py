@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
@@ -20,6 +21,13 @@ from hf_aws.errors import AwsError
 INSTANCE_TYPE = re.compile(r"ml\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+")
 RECIPE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 DEFAULT_RECIPE_SOURCE = "hf://datasets/hf-rev/sagemaker-recipes"
+DEFAULT_BENCHMARK_SUITE = "concurrency"
+BENCHMARK_METRICS = {
+    "throughput": "output_throughput",
+    "cost": "cost_per_million_output_tokens_usd",
+    "ttft": "median_ttft_ms",
+    "tpot": "median_tpot_ms",
+}
 IMAGE_CATALOG_REPO = "hf-rev/sagemaker-dlcs-uris"
 IMAGE_CATALOG_FILE = "data/images.jsonl"
 IMAGE_CATALOG_SOURCE = f"hf://datasets/{IMAGE_CATALOG_REPO}/{IMAGE_CATALOG_FILE}"
@@ -53,6 +61,19 @@ class RecipeOption:
     instance_types: list[str]
     primary: bool
     metadata: dict
+
+
+def benchmark_for_suite(metadata: dict, suite: str) -> dict | None:
+    metrics = metadata.get("metrics")
+    if isinstance(metrics, list):
+        return next((row for row in metrics if isinstance(row, dict) and row.get("suite") == suite), None)
+    return None
+
+
+def catalog_number(value: object) -> int | float | None:
+    if type(value) is int or (type(value) is float and isfinite(value)):
+        return value
+    return None
 
 
 def _source_unavailable(error: HfHubHTTPError) -> bool:
