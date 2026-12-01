@@ -16,8 +16,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ehcalabres/hf-aws"
-Issues = "https://github.com/ehcalabres/hf-aws/issues"
+Homepage = "https://github.com/huggingface/hf-aws"
+Issues = "https://github.com/huggingface/hf-aws/issues"
 
 [project.scripts]
 hf-aws = "hf_aws.cli:main"

@@ -67,4 +67,4 @@ configured for tool calling. The CLI generates a temporary SageMaker bearer
 token from the AWS session. Relaunch to refresh it. Use `--model` to override
 the served ID and `--context-window` or `--max-tokens` to match the deployment
 limits. Harness arguments go after `--`.
-[CLI README](https://github.com/ehcalabres/hf-aws#coding-agents)
+[CLI README](https://github.com/huggingface/hf-aws#coding-agents)
