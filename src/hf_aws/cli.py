@@ -8,6 +8,7 @@ import shlex
 import sys
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -401,6 +402,7 @@ def catalog_output(args: argparse.Namespace) -> None:
             kv_cache_dtype=args.kv_cache_dtype,
             max_num_batched_tokens=args.max_num_batched_tokens,
         )
+        token = hub_token(args.token)
         with display.activity(f"Estimating GPU memory for {args.model_id}…", enabled=args.output != "json"):
             result = estimate(
                 args.model_id,
@@ -410,10 +412,14 @@ def catalog_output(args: argparse.Namespace) -> None:
                 safety_margin=args.safety_margin,
                 count=args.instances,
                 hours=args.hours,
-                token=hub_token(args.token),
+                token=token,
             )
-        result["total_matches"] = len(result["matches"])
-        result["matches"] = result["matches"][: args.limit]
+            result["total_matches"] = len(result["matches"])
+            result["matches"] = result["matches"][: args.limit]
+            if result["matches"]:
+                optimized = optimized_instance_types(args.model_id, configured_recipe_source(args), token)
+                for row in result["matches"]:
+                    row["optimized"] = None if optimized is None else row["instance_type"] in optimized
     if args.output == "json":
         emit(args, result)
     else:
@@ -421,7 +427,23 @@ def catalog_output(args: argparse.Namespace) -> None:
 
 
 def configured_recipe_source(args: argparse.Namespace) -> str | None:
-    return args.recipe_source or os.environ.get("HF_AWS_RECIPE_SOURCE") or None
+    return getattr(args, "recipe_source", None) or os.environ.get("HF_AWS_RECIPE_SOURCE") or None
+
+
+def optimized_instance_types(model: str, source: str | None, token: str | None) -> set[str] | None:
+    try:
+        if Path(os.path.expanduser(model)).exists():
+            return None
+        if model.startswith(("http://", "https://")):
+            model_id = "/".join(urlsplit(model).path.strip("/").split("/")[:2])
+        else:
+            model_id = re.split(r"[@:]", model, maxsplit=1)[0]
+        validate_repo_id(model_id)
+        options = load_recipes(model_id, source or DEFAULT_RECIPE_SOURCE, token)
+    except (AwsError, HfHubHTTPError, OSError, ValueError):
+        # Recipe availability is advisory, so an unavailable catalog leaves the estimate usable.
+        return None
+    return {instance_type for option in options.values() for instance_type in option.instance_types}
 
 
 def resolve_deployment(

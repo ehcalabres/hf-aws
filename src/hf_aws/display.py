@@ -324,6 +324,7 @@ def catalog(result: dict, *, region: str | None, profile: str | None) -> None:
             headers.append("VRAM used / total")
         if separate_tp:
             headers.append("TP")
+        headers.append("Optimized")
     else:
         headers.append("Startup timeout")
     rate_header = "Est. $/h" if hours == 1 else f"Est. {hours:g}h"
@@ -341,6 +342,7 @@ def catalog(result: dict, *, region: str | None, profile: str | None) -> None:
                 cells.append(f"{required:,.2f} / {total:g}")
             if separate_tp:
                 cells.append(str(row["tensor_parallel_size"]))
+            cells.append(value(row["optimized"]))
         else:
             timeout = row["startup_timeout_seconds"]
             cells.append(f"{timeout:g}s" if timeout is not None else "—")
@@ -352,6 +354,7 @@ def catalog(result: dict, *, region: str | None, profile: str | None) -> None:
         rows,
         numeric=("VRAM used / total", "TP", "Startup timeout", rate_header),
         empty="No compatible SageMaker GPU instances found.",
+        collapse_padding=is_estimate,
     )
 
     if is_estimate:
