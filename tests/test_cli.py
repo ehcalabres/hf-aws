@@ -70,6 +70,7 @@ def test_catalog_projected_cost(monkeypatch, capsys):
     assert data["currency"] == "USD"
     assert data["matches"][0]["deployment_price_per_hour"] == pytest.approx(2.444)
     assert data["matches"][0]["estimated_cost"] == pytest.approx(58.656)
+    assert "optimized" not in data["matches"][0]
 
 
 @pytest.mark.parametrize("command", [("deploy",), ("sagemaker", "deploy")])
@@ -702,6 +703,7 @@ def test_estimate_reuses_layouts_and_auto_deploy_selects_same_price_order(monkey
     assert output["warnings"] == ["estimate note"]
     assert not output["runtime_verified"]
     assert len(output["matches"]) == 1
+    assert output["matches"][0]["optimized"] is None
     _, layouts = fits.call_args.args
     assert len(layouts) == len(set(layouts))
     assert all(count == 1 for count, _ in layouts)
@@ -742,26 +744,41 @@ def test_deployment_rejects_invalid_gpu_topology(monkeypatch, capsys):
     assert "exceeds the 1 GPUs" in json.loads(capsys.readouterr().err)["error"]
 
 
-def test_estimate_terminal_summary_and_json_alias(monkeypatch, capsys):
+def test_estimate_terminal_summary_and_json_alias(monkeypatch, tmp_path, capsys):
     fits = Mock(
         side_effect=lambda model, layouts, **kwargs: [
             HfMemEstimate(GpuFit(True, 2 * 1024**3, count, int(gib * 1024**3), 1, 1024), ()) for count, gib in layouts
         ]
     )
     monkeypatch.setattr(planning, "run_hf_mem_batch", fits)
-    monkeypatch.setenv("COLUMNS", "100")
-    options = ("estimate", "openai-community/gpt2", "--instances", "2", "--hours", "24", "--limit", "1")
-    assert invoke(monkeypatch, *options) == 0
+    model_id = "openai-community/gpt2"
+    recipe = {"recipe": "default", "primary": True, "image": "example/vllm:1", "environment": {}}
+    download = mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        dict(recipe, model_id=model_id, instance_types=["ml.g6.2xlarge"]),
+        dict(recipe, model_id="example/other-model", instance_types=["ml.g5.2xlarge"]),
+    )
+    monkeypatch.setenv("HF_AWS_RECIPE_SOURCE", "hf://datasets/example/recipes")
+    monkeypatch.setenv("COLUMNS", "80")
+    options = ("--instances", "2", "--hours", "24", "--limit", "2")
+    assert invoke(monkeypatch, "estimate", model_id, *options, "--token", "recipe-token") == 0
     output = capsys.readouterr().out
     heading = next(line for line in output.splitlines() if "Cheapest compatible instance" in line)
     assert heading.startswith("╭") and heading.endswith("╮")
-    assert len(heading) < 100
+    assert len(heading) < 80
     assert "VRAM used / total" in output
+    assert "Optimized" in output
+    assert any("ml.g6.2xlarge" in line and "Yes" in line for line in output.splitlines())
+    assert any("ml.g5.2xlarge" in line and "No" in line for line in output.splitlines())
     assert "$58.66 for 24h × 2 replicas" in output
     assert "hf aws deploy openai-community/gpt2 --instance-type ml.g6.2xlarge --dry-run" in output
-    assert invoke(monkeypatch, "--json", *options) == 0
+    download.assert_called_once_with("example/recipes", "recipes.jsonl", repo_type="dataset", token="recipe-token")
+    assert invoke(monkeypatch, "--json", "estimate", f"https://huggingface.co/{model_id}/tree/main", *options) == 0
     output = capsys.readouterr()
-    assert json.loads(output.out)["matches"][0]["estimated_cost"] == pytest.approx(58.656)
+    rows = json.loads(output.out)["matches"]
+    assert rows[0]["estimated_cost"] == pytest.approx(58.656)
+    assert {row["instance_type"]: row["optimized"] for row in rows} == {"ml.g6.2xlarge": True, "ml.g5.2xlarge": False}
     assert output.err == ""
 
 
