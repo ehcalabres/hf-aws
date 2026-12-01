@@ -267,6 +267,41 @@ def test_recipe_list_browses_catalog_and_lists_recipes_for_exact_model(monkeypat
     assert "Duplicate recipe ID 'catalog-id'" in json.loads(capsys.readouterr().err)["error"]
 
 
+@pytest.mark.parametrize("command", [("deploy",), ("sagemaker", "deploy")])
+def test_list_recipes_filters_by_instance_type(monkeypatch, capsys, tmp_path, command):
+    model_id = "org/a-model"
+    sku = "ml.g6.2xlarge"
+    recipe = {"image": "org/image:1", "environment": {}, "primary": False}
+    mock_recipe_index(
+        monkeypatch,
+        tmp_path,
+        dict(recipe, model_id=model_id, recipe="default", primary=True, instance_types=["ml.g6.12xlarge"]),
+        dict(recipe, model_id=model_id, recipe="multi-instance", instance_types=["ml.g5.2xlarge", sku]),
+        dict(recipe, model_id=model_id, recipe="exact", instance_types=[sku]),
+        dict(recipe, model_id=model_id, recipe="unspecified", instance_types=[]),
+        dict(recipe, model_id="org/z-model", recipe="other", instance_types=["ml.g6.4xlarge"]),
+    )
+    monkeypatch.setattr(cli.boto3, "Session", Mock(side_effect=AssertionError("Listing needs no AWS session")))
+    comparison = (*command, model_id, "--list-recipes")
+    browse = (*command, "--list-recipes")
+
+    assert invoke(monkeypatch, *comparison, "--instance-type", sku, "--order-by", "name", "--json") == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in rows] == ["exact", "multi-instance"]
+    assert [row["primary"] for row in rows] == [False, False]
+    assert rows[1]["instances"] == ["ml.g5.2xlarge", sku]
+
+    assert invoke(monkeypatch, *browse, "--instance-type", sku, "--json") == 0
+    assert json.loads(capsys.readouterr().out) == [{"model_id": model_id, "recipe_count": 2}]
+
+    missing = "ml.g6.8xlarge"
+    for listing in (comparison, browse):
+        assert invoke(monkeypatch, *listing, "--instance-type", missing, "--json") == 0
+        assert json.loads(capsys.readouterr().out) == []
+    assert invoke(monkeypatch, *comparison, "--instance-type", missing) == 0
+    assert f"No optimized recipes found for {model_id} on {missing}" in capsys.readouterr().out
+
+
 def test_recipe_index_supplies_settings_for_planning(monkeypatch, capsys, tmp_path):
     model = "example/model"
     digest = "sha256:" + "a" * 64
