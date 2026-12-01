@@ -174,7 +174,9 @@ def recipe_benchmarks(console: Console, metadata: dict) -> None:
     )
 
 
-def model_recipes(model_id: str, source: str, suite: str, rows: list[dict]) -> None:
+def model_recipes(
+    model_id: str, source: str, suite: str, rows: list[dict], *, instance_type: str | None = None
+) -> None:
     console = terminal()
     options = [(row, row.get("recipe_metadata", {}).get("instance", {})) for row in rows]
     price_regions = {
@@ -226,13 +228,16 @@ def model_recipes(model_id: str, source: str, suite: str, rows: list[dict]) -> N
         headers += ("$/h",)
     if benchmarks:
         headers += ("$/1M out", "Performance")
+    empty = f"No optimized recipes found for {model_id}. Deployment will use generated settings."
+    if instance_type is not None:
+        empty = f"No optimized recipes found for {model_id} on {instance_type}."
     table(
         console,
         f"SageMaker recipes for {model_id} · {source}",
         headers,
         (details(row, instance) for row, instance in options),
         numeric=("Context", "$/h", "$/1M out"),
-        empty=f"No optimized recipes found for {model_id}. Deployment will use generated settings.",
+        empty=empty,
         collapse_padding=True,
     )
     if benchmarks:

@@ -165,7 +165,11 @@ def sagemaker_deploy_options(deploy: argparse.ArgumentParser) -> None:
     execution = deploy.add_argument_group("Execution")
     execution.add_argument("--no-wait", action="store_true", help="Return after submission")
     preview = execution.add_mutually_exclusive_group()
-    preview.add_argument("--list-recipes", action="store_true", help="List recipes for MODEL_ID or browse all models")
+    preview.add_argument(
+        "--list-recipes",
+        action="store_true",
+        help="List recipes for MODEL_ID or browse all models. Use --instance-type to filter by SageMaker SKU.",
+    )
     preview.add_argument("--inspect", action="store_true", help="Preview the role, instance, images, and environment")
     preview.add_argument("--dry-run", action="store_true", help="Print the resolved plan as JSON")
     preview.add_argument("--print-code", action="store_true", help="Export standalone Python deployment code")
@@ -498,23 +502,35 @@ def run_deploy(args: argparse.Namespace, session: boto3.Session, *, telemetry: C
         emit_endpoint(args, "SageMaker deployment", result)
 
 
-def run_recipe_list(args: argparse.Namespace) -> None:
+def run_recipe_list(args: argparse.Namespace, *, instance_type: str | None = None) -> None:
     source = configured_recipe_source(args) or DEFAULT_RECIPE_SOURCE
     catalog = read_recipe_catalog(source, args.token)
     if args.model_id is not None:
-        emit_model_recipes(args, source, catalog.get(args.model_id, {}))
+        emit_model_recipes(args, source, catalog.get(args.model_id, {}), instance_type=instance_type)
         return
-    rows = [{"model_id": model_id, "recipe_count": len(options)} for model_id, options in sorted(catalog.items())]
+    rows = []
+    for model_id, options in sorted(catalog.items()):
+        if instance_type is None:
+            count = len(options)
+        else:
+            count = sum(instance_type in option.instance_types for option in options.values())
+        if count:
+            rows.append({"model_id": model_id, "recipe_count": count})
+    empty = f"No recipes found in {source}."
+    if instance_type is not None:
+        empty = f"No recipes found for {instance_type} in {source}."
     emit_listing(
         args,
         f"SageMaker recipes · {source}",
         {"model_id": "Model", "recipe_count": "Recipes"},
         rows,
-        empty=f"No recipes found in {source}.",
+        empty=empty,
         numeric=("Recipes",),
     )
     if args.output != "json":
         command = "hf aws deploy MODEL_ID --list-recipes"
+        if instance_type is not None:
+            command += f" --instance-type {shlex.quote(instance_type)}"
         if args.recipe_source:
             command += f" --recipe-source {shlex.quote(args.recipe_source)}"
         display.terminal().print(Text(f"List and inspect a model's recipes\n  {command}", style="dim"))
@@ -548,14 +564,18 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
         args.token or environment.get("HF_TOKEN"),
         use_default_source=True,
     )
-    emit_model_recipes(args, source or DEFAULT_RECIPE_SOURCE, options)
+    emit_model_recipes(args, source or DEFAULT_RECIPE_SOURCE, options, instance_type=args.instance_type)
 
 
-def emit_model_recipes(args: argparse.Namespace, source: str, options: dict[str, RecipeOption]) -> None:
+def emit_model_recipes(
+    args: argparse.Namespace, source: str, options: dict[str, RecipeOption], *, instance_type: str | None = None
+) -> None:
     rows = []
     default = select_recipe(options, None, None, args.model_id) if options else None
     benchmark_suite = args.benchmark_suite or DEFAULT_BENCHMARK_SUITE
     for name, option in options.items():
+        if instance_type is not None and instance_type not in option.instance_types:
+            continue
         env = option.environment
         metadata = option.metadata
         rows.append(
@@ -585,7 +605,7 @@ def emit_model_recipes(args: argparse.Namespace, source: str, options: dict[str,
     if args.output == "json":
         emit(args, rows)
     else:
-        display.model_recipes(args.model_id, source, benchmark_suite, rows)
+        display.model_recipes(args.model_id, source, benchmark_suite, rows, instance_type=instance_type)
 
 
 def emit_recipe_inspection(args: argparse.Namespace, plan: DeploymentPlan) -> None:
@@ -683,7 +703,7 @@ def run(args: argparse.Namespace, *, telemetry: CommandTelemetry | None = None) 
         if args.model_id:
             run_model_recipe_list(args)
         else:
-            run_recipe_list(args)
+            run_recipe_list(args, instance_type=args.instance_type)
     else:
         session = boto3.Session(profile_name=args.profile, region_name=args.region)
         if session.region_name is None:
