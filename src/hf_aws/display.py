@@ -15,6 +15,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from hf_aws.recipes import catalog_number
+
 STATUS_STYLES = {
     "InService": "bold green",
     "Deleted": "bold green",
@@ -58,6 +60,11 @@ def status_text(status: str) -> Text:
 
 def usd(amount: float | None) -> str:
     return f"${amount:,.2f}" if amount is not None else "—"
+
+
+def metric(item: Any, digits: int) -> Text:
+    number = catalog_number(item)
+    return value(f"{number:,.{digits}f}" if number is not None else None)
 
 
 def table(
@@ -144,9 +151,6 @@ def recipe_benchmarks(console: Console, metadata: dict) -> None:
     if (maximum := measured.get("max_concurrency")) is not None:
         title.append(f"Max concurrency {maximum}")
 
-    def metric(item: Any, digits: int) -> Text:
-        return value(f"{item:,.{digits}f}" if isinstance(item, (int, float)) else None)
-
     headers = ("Suite", "Concurrency", "Out tok/s", "Req/s", "TTFT ms", "TPOT ms", "$/1M out")
     table(
         console,
@@ -170,43 +174,93 @@ def recipe_benchmarks(console: Console, metadata: dict) -> None:
     )
 
 
-def model_recipes(model_id: str, source: str, rows: list[dict]) -> None:
+def model_recipes(model_id: str, source: str, suite: str, rows: list[dict]) -> None:
     console = terminal()
-    has_capabilities = any("capabilities" in row.get("recipe_metadata", {}) for row in rows)
+    options = [(row, row.get("recipe_metadata", {}).get("instance", {})) for row in rows]
+    price_regions = {
+        str(instance.get("price_region") or "")
+        for _, instance in options
+        if catalog_number(instance.get("price_per_hour_usd")) is not None
+    }
+    benchmarks = [row["benchmark"] for row in rows if row["benchmark"] is not None]
+    concurrencies = {catalog_number(benchmark.get("concurrency")) for benchmark in benchmarks}
 
-    def details(row: dict) -> tuple[Text, ...]:
+    def details(row: dict, instance: dict) -> tuple[Text, ...]:
         metadata = row.get("recipe_metadata", {})
-        preferred = metadata.get("instance", {}).get("type")
+        preferred = instance.get("type")
         instances = row["instances"]
         if preferred and len(instances) > 1:
-            types = f"{preferred} (+{len(instances) - 1} more)"
+            types = f"{preferred} (+{len(instances) - 1})"
         else:
             types = ", ".join(instances)
-        features = row["features"]
-        if has_capabilities:
-            features = [
-                key.replace("_", " ").capitalize()
-                for key, passed in metadata.get("capabilities", {}).items()
-                if passed is True
-            ]
-        name = f"{row['name']} (default)" if row["primary"] else row["name"]
-        return (
-            Text(name, overflow="fold"),
-            value(types or None),
-            value(row["context_tokens"]),
-            value(", ".join(features) or None),
-        )
+        features = [
+            key.replace("_", " ").capitalize()
+            for key, passed in metadata.get("capabilities", {}).items()
+            if passed is True
+        ] or row["features"]
+        name = Text(row["name"], overflow="fold")
+        if row["primary"]:
+            name.append(" (default)", style="bold")
+        if types:
+            name.append(f"\n{types}", style="dim")
+        context = row["context_tokens"]
+        capabilities = Text("\n".join(features), overflow="fold") if features else value(None)
+        cells = (name, value(f"{context:,}" if type(context) is int else context), capabilities)
+        if price_regions:
+            rate = catalog_number(instance.get("price_per_hour_usd"))
+            price = Text(usd(rate)) if rate is not None else value(None)
+            if rate is not None and len(price_regions) > 1 and (region := instance.get("price_region")):
+                price.append(f"\n{region}", style="dim")
+            cells += (price,)
+        if benchmarks:
+            benchmark = row["benchmark"] or {}
+            cost = catalog_number(benchmark.get("cost_per_million_output_tokens_usd"))
+            cells += (
+                Text(usd(cost)) if cost is not None else value(None),
+                recipe_benchmark_summary(benchmark, show_concurrency=len(concurrencies) > 1),
+            )
+        return cells
 
+    headers = ("Recipe / instance", "Context", "Capabilities")
+    if price_regions:
+        headers += ("$/h",)
+    if benchmarks:
+        headers += ("$/1M out", "Performance")
     table(
         console,
         f"SageMaker recipes for {model_id} · {source}",
-        ("Recipe", "Instance types", "Context", "Capabilities" if has_capabilities else "Features"),
-        (details(row) for row in rows),
-        numeric=("Context",),
+        headers,
+        (details(row, instance) for row, instance in options),
+        numeric=("Context", "$/h", "$/1M out"),
         empty=f"No optimized recipes found for {model_id}. Deployment will use generated settings.",
+        collapse_padding=True,
     )
-    if len(rows) > 1:
+    if benchmarks:
+        label = f"Benchmark suite · {suite}"
+        if len(concurrencies) == 1 and (concurrency := next(iter(concurrencies))) is not None:
+            label += f" · {concurrency} concurrent request{'s' if concurrency != 1 else ''}"
+        console.print(Text(label), style="dim")
+    elif rows:
+        console.print(Text(f"No benchmark results for suite '{suite}'."), style="dim")
+    if price_regions:
+        region = next(iter(price_regions)) if len(price_regions) == 1 else None
+        console.print(Text(f"Hourly catalog price per instance{f' · {region}' if region else ''}"), style="dim")
+    if rows:
         console.print(Text(f"Preview an option with hf aws deploy {model_id} --recipe NAME --inspect", style="dim"))
+
+
+def recipe_benchmark_summary(benchmark: dict, *, show_concurrency: bool) -> Text:
+    lines = []
+    for key, suffix in (
+        ("output_throughput", " out tok/s"),
+        ("median_ttft_ms", " ms TTFT"),
+        ("median_tpot_ms", " ms TPOT"),
+    ):
+        if (number := catalog_number(benchmark.get(key))) is not None:
+            lines.append(f"{number:,.1f}{suffix}")
+    if show_concurrency and (concurrency := catalog_number(benchmark.get("concurrency"))) is not None:
+        lines.append(f"Concurrency {concurrency}")
+    return Text("\n".join(lines), overflow="fold") if lines else value(None)
 
 
 def using_recipe(name: str | None, available: list[str]) -> None:

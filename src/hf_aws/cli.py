@@ -27,7 +27,17 @@ from hf_aws.errors import AwsError, redact
 from hf_aws.harnesses import HARNESSES, launch
 from hf_aws.hf_mem import EstimateOptions
 from hf_aws.planning import DeploymentPlan, deployment_plan, estimate, hub_token, load_catalog, projection
-from hf_aws.recipes import DEFAULT_RECIPE_SOURCE, RecipeOption, load_recipes, read_recipe_catalog, select_recipe
+from hf_aws.recipes import (
+    BENCHMARK_METRICS,
+    DEFAULT_BENCHMARK_SUITE,
+    DEFAULT_RECIPE_SOURCE,
+    RecipeOption,
+    benchmark_for_suite,
+    catalog_number,
+    load_recipes,
+    read_recipe_catalog,
+    select_recipe,
+)
 from hf_aws.skills import install_skill
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -158,6 +168,27 @@ def sagemaker_deploy_options(deploy: argparse.ArgumentParser) -> None:
     preview.add_argument("--inspect", action="store_true", help="Preview the role, instance, images, and environment")
     preview.add_argument("--dry-run", action="store_true", help="Print the resolved plan as JSON")
     preview.add_argument("--print-code", action="store_true", help="Export standalone Python deployment code")
+    recipe_comparison_options(execution)
+
+
+def recipe_comparison_options(command) -> None:
+    command.add_argument(
+        "--order-by",
+        choices=("name", "context", "hourly-cost", *BENCHMARK_METRICS),
+        help=(
+            "Sort model recipes by name or best metric first. Cost is USD per million output tokens. "
+            "Default: catalog order. Missing values go last."
+        ),
+    )
+    command.add_argument(
+        "--benchmark-suite",
+        metavar="SUITE",
+        help=(
+            "Benchmark workload. The default catalog includes concurrency, single-request, sharegpt, prefix, "
+            f"long-prefill, and long-decode. Uses {DEFAULT_BENCHMARK_SUITE} by default. "
+            "Custom catalogs can provide other suites."
+        ),
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -228,11 +259,12 @@ def parser() -> argparse.ArgumentParser:
     recipe_actions = recipes.add_subparsers(
         prog=recipes.prog, dest="action", required=True, title="Commands", metavar=""
     )
-    recipe_list = recipe_actions.add_parser("list", help="Browse the catalog or list recipes for one model.")
+    recipe_list = recipe_actions.add_parser("list", help="Browse the catalog or compare recipes for one model.")
     shared_options(recipe_list)
     recipe_source_option(recipe_list)
     recipe_list.add_argument("--model-id", metavar="MODEL_ID", help="List recipes for this exact Hub model ID")
     recipe_list.add_argument("--token", help="Hugging Face token for the recipe source")
+    recipe_comparison_options(recipe_list)
 
     quota = command("quota", "Show applied AWS quotas for real-time SageMaker endpoint instances.")
     quota.add_argument("--instance-type", "-i", help="Show quota for one SageMaker instance type")
@@ -466,6 +498,24 @@ def run_recipe_list(args: argparse.Namespace) -> None:
         display.terminal().print(Text(f"List and inspect a model's recipes\n  {command}", style="dim"))
 
 
+def recipe_sort_key(row: dict, order_by: str) -> tuple[bool, int | float]:
+    if order_by == "context":
+        metric = row["context_tokens"]
+        if isinstance(metric, str):
+            try:
+                metric = int(metric)
+            except ValueError:
+                metric = None
+    elif order_by == "hourly-cost":
+        metric = row.get("recipe_metadata", {}).get("instance", {}).get("price_per_hour_usd")
+    else:
+        metric = (row["benchmark"] or {}).get(BENCHMARK_METRICS[order_by])
+    number = catalog_number(metric)
+    if number is None:
+        return (True, 0)
+    return (False, -number if order_by in {"context", "throughput"} else number)
+
+
 def run_model_recipe_list(args: argparse.Namespace) -> None:
     validate_repo_id(args.model_id)
     environment = load_environment(args.env, args.env_file)
@@ -482,6 +532,7 @@ def run_model_recipe_list(args: argparse.Namespace) -> None:
 def emit_model_recipes(args: argparse.Namespace, source: str, options: dict[str, RecipeOption]) -> None:
     rows = []
     default = select_recipe(options, None, None, args.model_id) if options else None
+    benchmark_suite = args.benchmark_suite or DEFAULT_BENCHMARK_SUITE
     for name, option in options.items():
         env = option.environment
         metadata = option.metadata
@@ -492,6 +543,7 @@ def emit_model_recipes(args: argparse.Namespace, source: str, options: dict[str,
                 "recipe_source": option.source,
                 "instances": option.instance_types,
                 "context_tokens": metadata.get("context_length", env.get("SM_VLLM_MAX_MODEL_LEN")),
+                "benchmark": benchmark_for_suite(metadata, benchmark_suite),
                 "features": [
                     label
                     for enabled, label in (
@@ -504,10 +556,14 @@ def emit_model_recipes(args: argparse.Namespace, source: str, options: dict[str,
                 **({"recipe_metadata": metadata} if metadata else {}),
             }
         )
+    if args.order_by == "name":
+        rows.sort(key=lambda row: row["name"])
+    elif args.order_by is not None:
+        rows.sort(key=lambda row: recipe_sort_key(row, args.order_by))
     if args.output == "json":
         emit(args, rows)
     else:
-        display.model_recipes(args.model_id, source, rows)
+        display.model_recipes(args.model_id, source, benchmark_suite, rows)
 
 
 def emit_recipe_inspection(args: argparse.Namespace, plan: DeploymentPlan) -> None:
@@ -672,6 +728,9 @@ def main() -> int:
     args = root.parse_args(namespace=argparse.Namespace(output="table", profile=None, region=None))
     if args.command == "deploy" and not (args.model_id or args.list_recipes):
         root.error("deploy requires MODEL_ID unless --list-recipes is used")
+    if getattr(args, "order_by", None) is not None or getattr(args, "benchmark_suite", None) is not None:
+        if not args.model_id or (args.command == "deploy" and not args.list_recipes):
+            root.error("--order-by and --benchmark-suite require listing recipes for a MODEL_ID")
     telemetry = CommandTelemetry(command_topic(args))
     try:
         exit_code = run(args, telemetry=telemetry) or 0
