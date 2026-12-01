@@ -2,6 +2,8 @@
 
 Plan, deploy, and invoke Hugging Face Hub models on Amazon SageMaker AI real-time endpoints from the `hf` CLI.
 
+`hf aws deploy` is shorthand for `hf aws sagemaker deploy`. Both commands target Amazon SageMaker AI and accept the same options.
+
 ## Quickstart
 
 Install the extension with the Hugging Face CLI. Python 3.10+ is required.

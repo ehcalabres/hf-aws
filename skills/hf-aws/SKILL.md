@@ -36,6 +36,8 @@ Private recipes and gated models require Hugging Face authentication.
 
 ## Deploy, invoke, and manage
 
+`hf aws deploy` is shorthand for `hf aws sagemaker deploy`.
+
 - `deploy MODEL_ID --name ENDPOINT` uses the default recipe when available and
   waits for `InService`. Use `--no-wait` to return after submission, then
   `deployments wait ENDPOINT`. Use the endpoint name returned by deployment
