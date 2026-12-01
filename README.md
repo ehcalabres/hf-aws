@@ -15,11 +15,9 @@ hf aws --help
 
 Use AWS credentials from your shell or pass `--profile NAME`.
 
-Sign in with a Hub account that can read the recipe catalog. The example recipe uses an `ml.p5.48xlarge` instance in `us-west-2`. [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes)
+The example recipe uses an `ml.p5.48xlarge` instance in `us-west-2`. All recipes are taken from our curated [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes).
 
 ```bash
-hf auth login
-
 # Replace YOUR_SAGEMAKER_EXECUTION_ROLE or omit --role-name to use the configured or discovered role.
 hf aws deploy deepseek-ai/DeepSeek-V4-Flash-0731 \
   --name deepseek-v4-flash-demo \
@@ -59,9 +57,6 @@ hf aws deployments delete deepseek-v4-flash-demo \
 uv run hf-aws --help
 uv tool install .
 hf-aws --help
-
-# Sign in for private recipes or private and gated models
-hf auth login
 ```
 
 - Boto3 reads shared profiles, SSO, and environment credentials. `--region` overrides the session region, which falls back to `us-east-1`.
@@ -102,11 +97,7 @@ hf aws quota \
 
 ## Browse optimized recipes
 
-Sign in with read access to the [SageMaker recipe catalog](https://huggingface.co/datasets/hf-rev/sagemaker-recipes).
-
 ```bash
-hf auth login
-
 # Browse models with recipes
 hf aws recipes list
 
