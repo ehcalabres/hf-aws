@@ -89,7 +89,7 @@ hf aws quota \
 <details>
 <summary>Memory estimates, pricing, and quotas</summary>
 
-- [Install uv](https://docs.astral.sh/uv/getting-started/installation/) to run the pinned hf-mem worker. `estimate` accepts a Hub ID, URL, or local model path, with optional `--revision`, `--file`, and `--format` weight selectors. Deployments that specify an instance type skip memory estimation.
+- The extension installs `hf-mem` for memory estimation. `estimate` accepts a Hub ID, URL, or local model path, with optional `--revision`, `--file`, and `--format` weight selectors. Deployments that specify an instance type skip memory estimation.
 - `instances` shows GPU topology, startup timeout, and catalog prices in USD per instance-hour. Projected compute cost is the hourly instance price × instances × hours. [Current SageMaker pricing](https://aws.amazon.com/sagemaker/ai/pricing/)
 - `estimate` ranks compatible GPU layouts by catalog price. `quota` shows applied endpoint service limits where available. Regional capacity at deployment time is a separate check.
 
