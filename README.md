@@ -9,7 +9,7 @@ Plan, deploy, and invoke Hugging Face Hub models on Amazon SageMaker AI real-tim
 Install the extension with the Hugging Face CLI. Python 3.10+ is required.
 
 ```bash
-hf extensions install ehcalabres/hf-aws
+hf extensions install huggingface/hf-aws
 hf aws --help
 ```
 
