@@ -72,7 +72,8 @@ def test_catalog_projected_cost(monkeypatch, capsys):
     assert data["matches"][0]["estimated_cost"] == pytest.approx(58.656)
 
 
-def test_export_and_dry_run_match_and_exclude_credentials(monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("command", [("deploy",), ("sagemaker", "deploy")])
+def test_export_and_dry_run_match_and_exclude_credentials(monkeypatch, capsys, tmp_path, command):
     monkeypatch.setenv("SAGEMAKER_ROLE_ARN", "arn:aws:iam::123456789012:role/sagemaker")
     aws = Mock(side_effect=AssertionError("previews must not call AWS"))
     monkeypatch.setattr(cli, "apply_plan", aws)
@@ -81,7 +82,7 @@ def test_export_and_dry_run_match_and_exclude_credentials(monkeypatch, capsys, t
     options = (
         "--region",
         "eu-west-1",
-        "deploy",
+        *command,
         "openai-community/gpt2",
         "--name",
         "gpt2-preview",
